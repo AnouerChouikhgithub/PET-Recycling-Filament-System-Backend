@@ -33,16 +33,6 @@ services:
       timeout: 3s
       retries: 10
 
-  # Optional dev mail catcher, behind a profile: `docker compose --profile mail up -d`.
-  mailer:
-    image: axllent/mailpit
-    profiles: ["mail"]
-    ports:
-      - "1025:1025"
-      - "8025:8025"
-    environment:
-      MP_SMTP_AUTH_ACCEPT_ANY: 1
-      MP_SMTP_AUTH_ALLOW_INSECURE: 1
 
 volumes:
   postgres_data:
