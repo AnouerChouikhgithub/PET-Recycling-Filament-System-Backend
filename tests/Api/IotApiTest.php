@@ -122,6 +122,20 @@ final class IotApiTest extends WebTestCase
         self::assertResponseStatusCodeSame(422);
         self::assertArrayHasKey('temperature', $this->json()['error']['details']);
 
+        // motorSpeed is a PERCENT (0–100), never a raw step/RPM count.
+        $this->client->request('POST', $url, [], [], $device, (string) json_encode(['motorSpeed' => 101]));
+        self::assertResponseStatusCodeSame(422);
+        self::assertArrayHasKey('motorSpeed', $this->json()['error']['details']);
+
+        $this->client->request('POST', $url, [], [], $device, (string) json_encode(['motorSpeed' => -1]));
+        self::assertResponseStatusCodeSame(422);
+        self::assertArrayHasKey('motorSpeed', $this->json()['error']['details']);
+
+        // 100 % is the maximum accepted speed.
+        $this->client->request('POST', $url, [], [], $device, (string) json_encode(['motorSpeed' => 100]));
+        self::assertResponseStatusCodeSame(201);
+        self::assertSame(100, $this->json()['data']['motorSpeed']);
+
         // Unknown field → 422 (payload hygiene).
         $this->client->request('POST', $url, [], [], $device, (string) json_encode(['voltage' => 12.0]));
         self::assertResponseStatusCodeSame(422);
