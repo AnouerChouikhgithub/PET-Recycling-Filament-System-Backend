@@ -4,7 +4,6 @@
 # "random compose database" trap (the injected URL == the configured one).
 #
 #   docker compose up -d                  # start PostgreSQL (db_3awedlou + db_3awedlou_test)
-#   docker compose --profile mail up -d   # + Mailpit UI (http://localhost:8025)
 #   docker compose down                   # stop (data survives in the named volume)
 #
 # Connection (must match DATABASE_URL in backend/.env / .env.local):

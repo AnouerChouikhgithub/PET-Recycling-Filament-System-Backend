@@ -40,14 +40,14 @@ has never run live. `Future` = not implemented.
 | Telemetry ingestion (`TelemetryProcessor`, HTTP) | Implemented | `tests/Api/IotApiTest.php`, `MachineApiTest.php` |
 | Guarded machine commands + audit trail | Implemented | `tests/Api/OwnershipAndAuditTest.php`, `MachineApiTest.php` |
 | AI assistant (read-only, 5 tools) | Prepared | Functionally tested with a scripted stub (`tests/Agent/*`); **no live Anthropic call has ever run** |
-| MQTT publisher and consumer | Prepared | Fake-broker tests only; real-broker tests skip without `MQTT_TEST_HOST` |
-| Local Mosquitto broker + per-device ACL | Prepared | Dev-only, plaintext loopback, ACL never verified live |
-| Device acknowledgement of commands | Prepared | Matches real firmware `command_ack` to the audit row; fake-MQTT tests only, no live broker/device |
+| MQTT publisher and consumer | Implemented | Live against local Mosquitto (v2.1.2): telemetry/status/ack consumed into PostgreSQL; `tests/IoT/MqttBrokerIntegrationTest.php` passes with a real broker |
+| Local Mosquitto broker + per-device ACL | Implemented (dev) | ACL verified live per operation (see "ACL proof"); plaintext loopback only |
+| Device acknowledgement of commands | Implemented | Live: `command_ack` (accepted + rejected) matched to the audit row by command id and machine |
+| Device simulator (no hardware) | Implemented | `bin/device-simulator.php` — loopback-only, telemetry/status/`command_ack`, every sample tagged `extra.simulated` |
 | Device-originated events | Prepared | Validated + logged, no side effects |
 | Health endpoint | Implemented | `tests/Api/HealthApiTest.php`, `HealthControllerTest.php` — public, DB-liveness only, no host/schema/driver detail |
 | Production packaging (image, compose, Caddy, TLS broker) | Prepared | `Dockerfile`, `compose.prod.yaml`, `deploy/` — **never built or started**; see Deployment |
 | Realtime push transport | Future | `RealtimeBroadcaster` logs only; clients poll honestly every 10 s |
-| Web scaffold (AssetMapper/Twig/Stimulus) | Prepared | Dev-only scaffold, not used by the JSON API |
 | ESP32 firmware, TLS broker, deployment | Future | Not in this repository |
 
 ## Requirements
@@ -64,7 +64,7 @@ has never run live. `Future` = not implemented.
 
 ```bash
 cp .env.example .env          # .env is git-ignored; it has never been tracked since cleanup
-composer install              # runs cache:clear, assets:install, importmap:install
+composer install              # runs cache:clear only (no assets: this is a JSON API)
 ```
 
 Generate a LOCAL development key pair (git-ignored under `config/jwt/`):
@@ -90,6 +90,18 @@ docker compose up -d                        # postgres:17 on 127.0.0.1:5432
 composer db:setup                           # create + migrate dev AND test databases
 php bin/console doctrine:fixtures:load      # optional dev fixtures, wipes the DB
 ```
+
+**If 5432 is already taken** (another project's database on this machine), a
+git-ignored `compose.local.yaml` re-publishes ONLY the host port of this
+database on loopback:
+
+```bash
+docker compose -f compose.yaml -f compose.local.yaml up -d   # 127.0.0.1:5544
+# and point DATABASE_URL at that port in .env.local
+```
+
+`compose.local.yaml` and `compose.mqtt.lan.yaml` are local overrides and are
+git-ignored on purpose; the tracked compose files stay loopback-only.
 
 Run the API:
 
@@ -148,7 +160,6 @@ Tracked templates hold placeholders only. Real values belong in `.env` /
 | `AGENT_CONNECT_TIMEOUT_SEC` / `AGENT_REQUEST_TIMEOUT_SEC` | no | `5` / `30` | provider timeouts |
 | `AGENT_TURN_DEADLINE_SEC` | no | `45` | whole-turn budget, checked before every model call; expiry returns the fallback answer and settles the reservation |
 | `TRUSTED_PROXIES` | no | empty | comma-separated proxy IPs/CIDRs allowed to supply forwarded headers; empty = trust none |
-| `TRUSTED_HEADERS` | prod | `x-forwarded-for,...` | comma-separated forwarded headers honored from a trusted proxy |
 | `MQTT_ENABLED` | no | `false` | `true` = real broker publisher |
 | `MQTT_HOST` / `MQTT_PORT` | no | `localhost` / `1883` | broker address |
 | `MQTT_USERNAME` / `MQTT_PASSWORD` | for a live broker | — | **credentials; `.env.local` only** |
@@ -311,6 +322,13 @@ avgTemperature, notes, recycledAt}`.
 
 Commands: `start` `pause` `resume` `stop` `setTargetTemperature` `setMotorSpeed` `setFan`.
 
+`setMotorSpeed` takes **percent, 0-100** (`COMMAND_MOTOR_MAX`, default 100).
+The firmware rejects `0 %` — use `stop`/`pause` — and reports that as
+`command_ack accepted=false`, never silently: the audit row then carries
+`ack_status = rejected`. `setFan` is accepted by the backend (0-100 guard) but
+the Mega does not drive a fan, so a real device rejects it; do not build UI on
+it. `setTargetTemperature` is 20-260 C.
+
 Guard: offline machines accept nothing; `start` only from idle/error; `resume`
 only from paused; `pause`/`stop` only while running; numeric values within
 `COMMAND_*` limits. Violations → `422 VALIDATION_FAILED`.
@@ -325,9 +343,16 @@ telemetry/status proves what the machine did. Broker publish failure →
 
 ## MQTT contract
 
-Phase 3 code is wired to a real Mosquitto client when `MQTT_ENABLED=true`; the
-default (`false`) uses an in-memory buffering publisher. **No live broker run
-has been recorded in this repository**, and there is no ESP32 firmware here.
+Code is wired to a real Mosquitto client when `MQTT_ENABLED=true`; the default
+(`false`) uses an in-memory buffering publisher.
+
+**Live run recorded on this machine (2026-12-01)** against Mosquitto 2.1.2 in
+Docker, using `bin/mqtt-user.ps1` users and `bin/device-simulator.php` as the
+device: telemetry and status were ingested into PostgreSQL through
+`TelemetryProcessor`, commands were published and acknowledged by the
+simulator (`accepted` and `rejected` both stored on the audit row), and the
+real-broker integration test passed. No ESP32 hardware was involved, and there
+is no firmware in this repository.
 
 ### Topic tree
 
@@ -373,6 +398,11 @@ current hardware. `motorSpeed`, `fanState`, `filamentSpeed`, `filamentDiameter`,
 `energyConsumption`, `extra` and `status` are accepted and stored but not
 reported by the current hardware. Identity comes from the topic only; a payload
 naming another machine is rejected.
+
+**`motorSpeed` is PERCENT, 0-100** (100 % = 2500 steps/s); only the ESP32
+gateway converts to steps. Ingest rejects anything outside 0-100, exactly like
+the HTTP endpoint, and a sample with no speed reported stores NULL — the API
+and the agent then say "Not reported", never 0.
 
 Status is exactly `{"online": true|false}`. `online=true` refreshes
 `lastSeenAt`; `online=false` (graceful disconnect or Last Will) makes the derived
@@ -432,25 +462,116 @@ same way. Exit codes: `0` for a bounded/clean stop, `1` when MQTT is disabled,
 an option is invalid, the memory high-watermark is hit, the broker was never
 reached, or anything fatal happened — a supervisor can restart on that.
 
-### Manual broker check (requires a running broker)
+### Local runbook (what was actually run)
 
-```bash
-docker compose -f compose.mqtt.yaml up -d
-.\bin\mqtt-user.ps1 backend
-.\bin\mqtt-user.ps1 3awedlou-001
-# set MQTT_ENABLED=true + credentials in .env.local
-
-mosquitto_sub -h 127.0.0.1 -u 3awedlou-001 -P "$MQTT_DEVICE_PASSWORD" \
-  -t '3awedlou/machines/3awedlou-001/commands' -v
-
-mosquitto_pub -h 127.0.0.1 -u 3awedlou-001 -P "$MQTT_DEVICE_PASSWORD" \
-  -t '3awedlou/machines/3awedlou-001/telemetry' \
-  -m '{"temperature":192.4,"targetTemperature":245.0,"status":"extruding"}'
+```powershell
+docker compose -f compose.mqtt.yaml up -d      # Mosquitto, 127.0.0.1:1883 only
+.\bin\mqtt-user.ps1 backend                    # prompts; never echoes the password
+.\bin\mqtt-user.ps1 3awedlou-001               # username = Machine.identifier
 ```
 
-The automated equivalent is `tests/IoT/MqttBrokerIntegrationTest.php`, skipped
-unless `MQTT_TEST_HOST` (plus optional port/user/password) is set. CI never
-needs a broker.
+Then, in `.env.local` (never committed): `MQTT_ENABLED=true`,
+`MQTT_HOST=127.0.0.1`, `MQTT_USERNAME=backend`, `MQTT_PASSWORD=…`. Two
+processes follow:
+
+```powershell
+php bin/console app:mqtt:consume --max-runtime=900 --max-messages=300
+$env:MQTT_DEVICE_PASSWORD = '<the 3awedlou-001 password>'
+php bin/device-simulator.php --machine=3awedlou-001 --count=3 --interval=1
+php -S 127.0.0.1:8000 -t public          # the API under test
+```
+
+`bin/mqtt-user.ps1` hashes the password inside the container and strips a
+trailing CR: a PowerShell pipeline terminates the value with CRLF, and without
+that strip the hash is `password\r`, which every real client is refused for.
+Restart the broker after adding a user (`mosquitto_passwd` is read at startup).
+
+### Device simulator (no hardware needed)
+
+`bin/device-simulator.php` is the gateway stand-in for web/mobile work:
+
+* publishes `telemetry` every `--interval` seconds with a simple thermal model,
+  `motorSpeed` in percent and `extra.simulated = true` on every sample;
+* publishes `status {"online":true}`, and a Last Will
+  `{"online":false}` so an abrupt kill marks the machine offline;
+* subscribes to its own `commands` topic and answers with
+  `{"type":"command_ack","commandId":…,"accepted":…,"reason":N}`.
+
+It refuses any broker that is not loopback (`--host` must be 127.0.0.1 /
+localhost / ::1), takes its password only from `MQTT_DEVICE_PASSWORD`, and
+prints `SIMULATED` on every line. Reason codes it emits: `0` accepted,
+`1` expired (the envelope's `expiresAt` already passed), `2` unsupported
+(`setFan`, unknown type), `3` out of range, `4` `setMotorSpeed 0` (firmware
+rule: use stop/pause).
+
+### ACL proof (verified per operation)
+
+Mosquitto grants most subscriptions and filters delivery per ACL, and MQTT 3.1.1
+silently drops a denied publish, so the probe uses MQTT 5 reason codes and
+retained sentinels:
+
+| Operation (user `3awedlou-001`) | Result |
+|---|---|
+| write own `telemetry` / `status` / `events` | ALLOWED |
+| write another machine's `telemetry` / `status` | DENIED (`Not authorized`) |
+| write own `commands` topic | DENIED |
+| write outside `3awedlou/machines/` | DENIED |
+| read own `commands` | ALLOWED (sentinel delivered) |
+| read another machine's `commands` | DENIED (nothing delivered) |
+| read own `telemetry` | DENIED (nothing delivered) |
+| wrong password / anonymous | DENIED |
+| `backend` user write `commands`, read `/telemetry` | ALLOWED |
+
+### Device acknowledgement, rejection and timeout
+
+Live result with the simulator attached: `setTargetTemperature 200` and
+`setMotorSpeed 100` were answered `accepted`; `setMotorSpeed 0` and
+`setFan 80` were answered `rejected`; the audit rows in
+`machine_command_audit` carried `ack_status = accepted|rejected` and
+`acknowledged_at`. With no device listening, the row stays
+`transport = mqtt`, `ack_status = NULL` forever: the API's immediate 202 already
+says `deviceAcknowledged: false`, and "published to broker" is never upgraded
+to "executed" by the backend. An envelope whose `expiresAt` has passed is
+answered `rejected` (reason 1) by the simulator instead of being executed.
+
+**Known gap:** the backend has no automatic "timed out" transition — an
+unacknowledged command is indistinguishable from a slow one in the database.
+The firmware contract's `expiresAt` is what bounds staleness on the device.
+
+### Real-broker test
+
+`tests/IoT/MqttBrokerIntegrationTest.php` is skipped unless a broker is given:
+
+```powershell
+$env:MQTT_TEST_HOST='127.0.0.1'
+$env:MQTT_TEST_USERNAME='backend'
+$env:MQTT_TEST_PASSWORD='…'
+php bin/phpunit --filter MqttBrokerIntegrationTest     # OK (2 tests, 4 assertions)
+```
+
+CI never needs a broker; the default suite forces `MQTT_ENABLED=false`.
+
+### LAN access (prepared, NOT enabled)
+
+The dev broker is loopback-only. For a short LAN test there are two prepared,
+not-activated pieces:
+
+* `compose.mqtt.lan.yaml` (git-ignored) — publishes **127.0.0.1 and exactly
+  your LAN IP**, never `0.0.0.0`:
+  `$env:MQTT_LAN_IP='192.168.1.23'; docker compose -f compose.mqtt.yaml -f compose.mqtt.lan.yaml up -d`
+* `bin/mqtt-lan-firewall.ps1 -Enable` — one inbound TCP 1883 rule, **Private
+  profile only**, `RemoteAddress LocalSubnet`, removed with `-Disable`.
+
+Risk, plainly: 1883 is **plaintext** MQTT. Broker username/password, telemetry
+and commands cross the LAN unencrypted, so anyone able to capture traffic on
+that network could take the credentials over and publish machine commands. Use
+it only on a network you control, for the shortest possible window, and never
+port-forward it or expose the broker to the internet. Real deployment needs TLS
+on 8883 with per-device credentials (`deploy/mosquitto/`, prepared only).
+
+Undo: `bin/mqtt-lan-firewall.ps1 -Disable`, then
+`docker compose -f compose.mqtt.yaml down` and `... up -d` (loopback only);
+confirm with `netstat -ano | findstr :1883` — it must show `127.0.0.1` only.
 
 ## AI assistant (read-only)
 
@@ -569,13 +690,18 @@ composer validate --no-check-publish
 php bin/console debug:router    # route table
 ```
 
-Current results (2026-11-11, round 5): **181 tests, 1 327 assertions, 2 skipped**
-(the skipped tests are the real-broker MQTT integration tests). PHPStan: **no
-errors**. `lint:container`, `lint:yaml config` and `composer validate` pass.
-Round 5 added coverage for the health route (body, headers, per-IP limit), the
-global retention purge (dry-run and real, with unrelated recent conversations
-kept), the consumer lifecycle (message cap, stop file, disabled broker,
-unreachable broker) and the backoff bounds/jitter.
+Current results (2026-12-01): **181 tests, 1 338 assertions, 2 skipped**. PHPStan
+(level 6, `src` + `tests` + `bin`): **no errors**. `lint:container`,
+`lint:yaml config`, `composer validate` and `bin/dev-check.ps1` pass. The two
+skipped tests are the real-broker MQTT integration tests, which pass when
+`MQTT_TEST_HOST` points at a broker.
+
+The suite is repeatable on a dirty database: every test runs inside a
+transaction that DAMA rolls back, so three consecutive runs leave the test
+schema empty. That only holds while the bundle stays registered in
+`config/bundles.php` through the `['test' => true]` map — sniffing
+`$_SERVER['APP_ENV']` there silently disables it for `bin/console --env=test`
+processes and lets the suite commit its rows.
 
 CI (`.github/workflows/ci.yml`) runs PHP 8.3 (the locked PHPUnit 12.5 requires
 `>=8.3`) against PostgreSQL 17: `composer validate`, `lint:container`,
@@ -612,7 +738,8 @@ then PHPUnit. No test needs a broker or the network.
 │       ├── Machine/            # dashboard/query/connectivity
 │       └── Realtime/           # broadcaster seam + listener
 ├── tests/                      # functional API, agent, IoT tests
-├── assets/ templates/          # dev scaffold kept because installed bundles register it
+├── bin/device-simulator.php    # SIMULATED machine (no hardware), loopback only
+├── bin/mqtt-lan-firewall.ps1   # prepared Private-profile LAN rule (not enabled)
 ├── .env.example / .env.test    # tracked templates (no secrets)
 ├── composer.json / README.md
 ```
@@ -633,9 +760,12 @@ of this repository.
   mobile client stores and rotates them (single-flight, SecureStore), while the
   web deliberately keeps only the short-lived access token.
 * Auth surface is rate-limited per IP (login 5/5 min, register 3/10 min, refresh
-  30/5 min). Behind a proxy, set `TRUSTED_PROXIES` (and `TRUSTED_HEADERS` in
-  prod) so `getClientIp()` is trustworthy; with them empty, `X-Forwarded-For`
-  is ignored and the direct peer address is used.
+  30/5 min). Behind a proxy, set `TRUSTED_PROXIES` so `getClientIp()` is
+  trustworthy; with it empty, `X-Forwarded-For` is ignored and the direct peer
+  address is used. The forwarded-header list in prod is fixed
+  (`x-forwarded-for`, `-proto`, `-host`, `-port`) — it used to come from
+  `TRUSTED_HEADERS`, which could not be expressed for that array node and made
+  the prod kernel fail to boot from a cold cache.
 * `.env`, `.env.local`, JWT keys and broker passwords are git-ignored. `.env` is
   no longer tracked; rotate anything that existed in Git history.
 * Dev broker is plaintext loopback only. Never expose it; deployment requires
@@ -649,12 +779,10 @@ of this repository.
 - Fresh REAL JWT keypair and a new real passphrase: the old passphrase is in
   Git history. The test pair and `.env.test` passphrase are throwaway only.
 - Pin `CORS_ALLOW_ORIGIN` to the real web origin; never `*` with credentials.
-- Set `TRUSTED_PROXIES` to the actual reverse proxy / load balancer and
-  `TRUSTED_HEADERS` to the headers it sets. Caddy example: Caddy on
-  `127.0.0.1` with `reverse_proxy 127.0.0.1:8000` sets `X-Forwarded-For`;
-  then `TRUSTED_PROXIES=127.0.0.1` and
-  `TRUSTED_HEADERS=x-forwarded-for,x-forwarded-proto,x-forwarded-host,x-forwarded-port`.
-  Never trust a public range.
+- Set `TRUSTED_PROXIES` to the actual reverse proxy / load balancer; the
+  forwarded headers honored are the fixed four listed above. Caddy example:
+  Caddy on `127.0.0.1` with `reverse_proxy 127.0.0.1:8000` sets
+  `X-Forwarded-For`, so `TRUSTED_PROXIES=127.0.0.1`. Never trust a public range.
 - Point `cache.app` at a shared store (Redis) before running more than one node —
   the agent rate-limit window is node-local on the filesystem today.
 - Broker: TLS on 8883, per-device credentials, no anonymous access, ACL loaded.
@@ -675,10 +803,12 @@ of this repository.
 ## Not run live (honest list)
 
 No live Anthropic call (`bin/agent-smoke.ps1` is prepared, never run); no
-physical device; no real MQTT broker/ACL run; the production container stack
-was never built or started (no Docker engine, no VPS, no TLS certificate); no
-browser/device UI verification from this repository; migrations were applied
-to the local test database only.
+physical device and no ESP32 firmware test — the MQTT half was proven with
+`bin/device-simulator.php` against a local broker; the production container
+stack was never built or started (no VPS, no TLS certificate, no image build);
+no browser/device UI verification from this repository; migrations were applied
+to the local dev and test databases only. The backend has no automatic
+"command timed out" state (see the acknowledgement section).
 
 ## Related repositories
 
