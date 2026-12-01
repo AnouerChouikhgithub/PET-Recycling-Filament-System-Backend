@@ -18,13 +18,9 @@
         "phpstan/phpdoc-parser": "^2.3",
         "symfony/console": "7.4.*",
         "symfony/dotenv": "7.4.*",
-        "symfony/expression-language": "7.4.*",
         "symfony/flex": "^2",
-        "symfony/form": "7.4.*",
         "symfony/framework-bundle": "7.4.*",
         "symfony/http-client": "7.4.*",
-        "symfony/intl": "7.4.*",
-        "symfony/mime": "7.4.*",
         "symfony/monolog-bundle": "^3.0|^4.0",
         "symfony/process": "7.4.*",
         "symfony/property-access": "7.4.*",
@@ -37,7 +33,6 @@
         "symfony/translation": "7.4.*",
         "symfony/uid": "7.4.*",
         "symfony/validator": "7.4.*",
-        "symfony/web-link": "7.4.*",
         "symfony/yaml": "7.4.*"
     },
     "config": {
@@ -102,7 +97,6 @@
         "phpstan/phpstan-symfony": "^2",
         "phpunit/phpunit": "^12.5",
         "symfony/browser-kit": "7.4.*",
-        "symfony/css-selector": "7.4.*",
         "symfony/debug-bundle": "7.4.*",
         "symfony/maker-bundle": "^1.0",
         "symfony/stopwatch": "7.4.*"
