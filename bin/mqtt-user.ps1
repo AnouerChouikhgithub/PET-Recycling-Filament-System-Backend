@@ -63,16 +63,24 @@ $running = @(
 ).Count -gt 0
 
 # The password travels on stdin only: never as an argument on this machine.
+#
+# CRITICAL (Windows bug fixed here): a PowerShell pipeline terminates the value
+# with CRLF, so `read` hands mosquitto_passwd a password ending in a literal
+# CR. The hash then only matches that corrupted string and every real client
+# (backend, simulator, firmware) is refused with "not authorised". The shell
+# snippet therefore strips CR before hashing — never reintroduce a bare
+# `$password |` without it.
+$readPassword = 'IFS= read -r P; P=$(printf ''%s'' "$P" | tr -d ''\r''); exec mosquitto_passwd -b /mosquitto/config/passwd "$1" "$P"'
 $previousEncoding = $OutputEncoding
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
 try {
     if ($running) {
         Write-Host "Updating broker user '$Username' in running container $ContainerName ..."
-        $password | docker exec -i $ContainerName sh -c 'IFS= read -r P; exec mosquitto_passwd -b /mosquitto/config/passwd "$1" "$P"' sh $Username
+        $password | docker exec -i $ContainerName sh -c $readPassword sh $Username
     }
     else {
         Write-Host "Container '$ContainerName' is not running - creating docker/mosquitto/passwd with a one-shot container ..."
-        $password | docker run --rm -i -v "${configDir}:/mosquitto/config" $Image sh -c 'IFS= read -r P; exec mosquitto_passwd -b /mosquitto/config/passwd "$1" "$P"' sh $Username
+        $password | docker run --rm -i -v "${configDir}:/mosquitto/config" $Image sh -c $readPassword sh $Username
     }
 }
 finally {
