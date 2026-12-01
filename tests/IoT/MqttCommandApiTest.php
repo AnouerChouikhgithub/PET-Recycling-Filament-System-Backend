@@ -163,7 +163,7 @@ final class MqttCommandApiTest extends WebTestCase
     {
         $machine = new Machine();
         $machine->setName('MQTT API Unit')
-            ->setIdentifier('mqtt-api-'.substr(Uuid::v7()->toBase32(), 0, 8))
+            ->setIdentifier('mqtt-api-'.bin2hex(random_bytes(4)))
             ->setStatus(MachineStatus::Idle)
             ->setOwner($this->user);
         $machine->markAsSeen();

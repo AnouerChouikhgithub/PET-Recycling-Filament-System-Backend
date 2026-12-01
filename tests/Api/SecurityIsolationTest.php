@@ -53,8 +53,8 @@ final class SecurityIsolationTest extends WebTestCase
 
     public function testUserCannotSeeAnotherUsersMachineInList(): void
     {
-        $machineA = $this->createMachine('A unit', 'iso-a-'.substr(Uuid::v7()->toBase32(), 0, 8), $this->emailA);
-        $machineB = $this->createMachine('B unit', 'iso-b-'.substr(Uuid::v7()->toBase32(), 0, 8), $this->emailB);
+        $machineA = $this->createMachine('A unit', 'iso-a-'.bin2hex(random_bytes(4)), $this->emailA);
+        $machineB = $this->createMachine('B unit', 'iso-b-'.bin2hex(random_bytes(4)), $this->emailB);
 
         $this->login($this->emailA, $this->passwordA);
         $this->client->request('GET', '/api/machines');
@@ -66,7 +66,7 @@ final class SecurityIsolationTest extends WebTestCase
 
     public function testUserCannotReadAnotherUsersMachine(): void
     {
-        $machineB = $this->createMachine('B unit', 'iso-c-'.substr(Uuid::v7()->toBase32(), 0, 8), $this->emailB);
+        $machineB = $this->createMachine('B unit', 'iso-c-'.bin2hex(random_bytes(4)), $this->emailB);
 
         $this->login($this->emailA, $this->passwordA);
 
@@ -78,7 +78,7 @@ final class SecurityIsolationTest extends WebTestCase
 
     public function testUserCannotReadAnotherUsersMachineSubresources(): void
     {
-        $machineB = $this->createMachine('B unit', 'iso-d-'.substr(Uuid::v7()->toBase32(), 0, 8), $this->emailB);
+        $machineB = $this->createMachine('B unit', 'iso-d-'.bin2hex(random_bytes(4)), $this->emailB);
         $id = $machineB->getId()->toRfc4122();
 
         $this->login($this->emailA, $this->passwordA);
@@ -93,7 +93,7 @@ final class SecurityIsolationTest extends WebTestCase
 
     public function testUserCannotCommandAnotherUsersMachine(): void
     {
-        $machineB = $this->createMachine('B unit', 'iso-e-'.substr(Uuid::v7()->toBase32(), 0, 8), $this->emailB);
+        $machineB = $this->createMachine('B unit', 'iso-e-'.bin2hex(random_bytes(4)), $this->emailB);
         $machineB->setStatus(MachineStatus::Idle)->markAsSeen();
         $this->em->flush();
 
@@ -120,7 +120,7 @@ final class SecurityIsolationTest extends WebTestCase
 
     public function testUnownedMachineYieldsSameErrorAsUnknownId(): void
     {
-        $machineB = $this->createMachine('B unit', 'iso-f-'.substr(Uuid::v7()->toBase32(), 0, 8), $this->emailB);
+        $machineB = $this->createMachine('B unit', 'iso-f-'.bin2hex(random_bytes(4)), $this->emailB);
         $this->login($this->emailA, $this->passwordA);
 
         $this->client->request('GET', '/api/machines/'.$machineB->getId()->toRfc4122());
@@ -136,7 +136,7 @@ final class SecurityIsolationTest extends WebTestCase
 
     public function testDeviceTokenCanIngestTelemetry(): void
     {
-        $machine = $this->createMachine('Device unit', 'dev-a-'.substr(Uuid::v7()->toBase32(), 0, 8), $this->emailA);
+        $machine = $this->createMachine('Device unit', 'dev-a-'.bin2hex(random_bytes(4)), $this->emailA);
         $plaintext = $this->issueDeviceToken($machine);
 
         $this->client->request(
@@ -154,7 +154,7 @@ final class SecurityIsolationTest extends WebTestCase
 
     public function testUserJwtCannotIngestTelemetry(): void
     {
-        $machine = $this->createMachine('JWT unit', 'dev-b-'.substr(Uuid::v7()->toBase32(), 0, 8), $this->emailA);
+        $machine = $this->createMachine('JWT unit', 'dev-b-'.bin2hex(random_bytes(4)), $this->emailA);
 
         // Owner's JWT must NOT be able to ingest — that endpoint is device-only.
         $this->login($this->emailA, $this->passwordA);
@@ -173,7 +173,7 @@ final class SecurityIsolationTest extends WebTestCase
 
     public function testMachineDeviceTokenKillSwitchRejectsUntilReenabled(): void
     {
-        $machine = $this->createMachine('Kill switch unit', 'dev-kill-'.substr(Uuid::v7()->toBase32(), 0, 8), $this->emailA);
+        $machine = $this->createMachine('Kill switch unit', 'dev-kill-'.bin2hex(random_bytes(4)), $this->emailA);
         $plaintext = $this->issueDeviceToken($machine);
         $machine->setDeviceTokensEnabled(false);
         $this->em->flush();
@@ -200,7 +200,7 @@ final class SecurityIsolationTest extends WebTestCase
 
     public function testRevokedDeviceTokenCannotIngest(): void
     {
-        $machine = $this->createMachine('Revoke unit', 'dev-c-'.substr(Uuid::v7()->toBase32(), 0, 8), $this->emailA);
+        $machine = $this->createMachine('Revoke unit', 'dev-c-'.bin2hex(random_bytes(4)), $this->emailA);
         $plaintext = $this->issueDeviceToken($machine);
 
         /** @var DeviceTokenRepository $repo */
@@ -223,7 +223,7 @@ final class SecurityIsolationTest extends WebTestCase
 
     public function testDeviceTokenWithoutHeaderIsUnauthorized(): void
     {
-        $machine = $this->createMachine('Nohdr unit', 'dev-d-'.substr(Uuid::v7()->toBase32(), 0, 8), $this->emailA);
+        $machine = $this->createMachine('Nohdr unit', 'dev-d-'.bin2hex(random_bytes(4)), $this->emailA);
 
         $this->client->request(
             'POST',

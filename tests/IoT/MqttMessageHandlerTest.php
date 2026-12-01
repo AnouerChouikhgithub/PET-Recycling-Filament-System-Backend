@@ -105,7 +105,7 @@ final class MqttMessageHandlerTest extends KernelTestCase
     public function testUnknownMachineIsDroppedAndNeverCreated(): void
     {
         $before = $this->totalTelemetryRows();
-        $unknown = 'ghost-'.substr(Uuid::v7()->toBase32(), 0, 8);
+        $unknown = 'ghost-'.bin2hex(random_bytes(4));
 
         $this->handler->handle($this->topics->telemetry($unknown), '{"temperature":100.0}');
 

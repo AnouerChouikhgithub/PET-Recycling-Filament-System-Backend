@@ -49,7 +49,7 @@ final class MachineApiTest extends WebTestCase
 
     public function testMachineListReturnsEnvelope(): void
     {
-        $machine = $this->createMachine('Test Unit', 'test-unit-' . substr(Uuid::v7()->toBase32(), 0, 8));
+        $machine = $this->createMachine('Test Unit', 'test-unit-' . bin2hex(random_bytes(4)));
         $this->login();
 
         $this->client->request('GET', '/api/machines');
@@ -65,7 +65,7 @@ final class MachineApiTest extends WebTestCase
 
     public function testMachineDetailIncludesTelemetryAndActiveSession(): void
     {
-        $machine = $this->createMachine('Detailed Unit', 'detailed-unit-' . substr(Uuid::v7()->toBase32(), 0, 8));
+        $machine = $this->createMachine('Detailed Unit', 'detailed-unit-' . bin2hex(random_bytes(4)));
         $this->addTelemetry($machine, 192.5);
         $session = $this->addSession($machine);
 
@@ -95,7 +95,7 @@ final class MachineApiTest extends WebTestCase
 
     public function testMachineStatusEndpoint(): void
     {
-        $machine = $this->createMachine('Status Unit', 'status-unit-' . substr(Uuid::v7()->toBase32(), 0, 8));
+        $machine = $this->createMachine('Status Unit', 'status-unit-' . bin2hex(random_bytes(4)));
         $this->login();
 
         $url = '/api/machines/' . $machine->getId()->toRfc4122() . '/status';
@@ -130,7 +130,7 @@ final class MachineApiTest extends WebTestCase
 
     public function testTelemetryHistoryEndpointWithPagination(): void
     {
-        $machine = $this->createMachine('Telemetry Unit', 'telemetry-unit-' . substr(Uuid::v7()->toBase32(), 0, 8));
+        $machine = $this->createMachine('Telemetry Unit', 'telemetry-unit-' . bin2hex(random_bytes(4)));
         $this->addTelemetry($machine, 190.0);
         $this->addTelemetry($machine, 191.0);
         $this->addTelemetry($machine, 192.0);
@@ -149,7 +149,7 @@ final class MachineApiTest extends WebTestCase
 
     public function testTelemetryHistoryRejectsMalformedSinceAndFiltersValidSince(): void
     {
-        $machine = $this->createMachine('Since Unit', 'since-unit-' . substr(Uuid::v7()->toBase32(), 0, 8));
+        $machine = $this->createMachine('Since Unit', 'since-unit-' . bin2hex(random_bytes(4)));
         $this->addTelemetry($machine, 191.0);
         $this->addTelemetry($machine, 192.0);
         $this->login();
@@ -179,7 +179,7 @@ final class MachineApiTest extends WebTestCase
 
     public function testSessionsEndpointFiltersByStatus(): void
     {
-        $machine = $this->createMachine('Session Unit', 'session-unit-' . substr(Uuid::v7()->toBase32(), 0, 8));
+        $machine = $this->createMachine('Session Unit', 'session-unit-' . bin2hex(random_bytes(4)));
         $this->addSession($machine, SessionStatus::Completed);
         $this->addSession($machine, SessionStatus::InProgress);
 
@@ -195,7 +195,7 @@ final class MachineApiTest extends WebTestCase
 
     public function testRecyclingEndpointReturnsRecordsAndTotals(): void
     {
-        $machine = $this->createMachine('Recycling Unit', 'recycling-unit-' . substr(Uuid::v7()->toBase32(), 0, 8));
+        $machine = $this->createMachine('Recycling Unit', 'recycling-unit-' . bin2hex(random_bytes(4)));
         $session = $this->addSession($machine, SessionStatus::Completed);
         $this->addRecycling($machine, $session, 500.0, 400.0);
 
