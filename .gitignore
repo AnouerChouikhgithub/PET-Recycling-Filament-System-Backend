@@ -16,11 +16,6 @@
 /.phpunit.cache/
 ###< phpunit/phpunit ###
 
-###> symfony/asset-mapper ###
-/public/assets/
-/assets/vendor/
-###< symfony/asset-mapper ###
-
 ###> lexik/jwt-authentication-bundle ###
 /config/jwt/*.pem
 *.pem
@@ -38,6 +33,14 @@
 # .env.example and .env.test are the only tracked env templates.
 /docker/mosquitto/passwd
 ###< mqtt broker (local dev) ###
+
+###> local machine overrides (never committed) ###
+# Host-port overrides for THIS machine (e.g. another project already owns
+# 5432) and the PREPARED LAN binding for the dev MQTT broker. Both are local
+# only and must never be pushed.
+/compose.local.yaml
+/compose.mqtt.lan.yaml
+###< local machine overrides ###
 .env.dev
 
 # .env.test is deliberately TRACKED (BUGS-TO-FIX F18): it is the secret-free

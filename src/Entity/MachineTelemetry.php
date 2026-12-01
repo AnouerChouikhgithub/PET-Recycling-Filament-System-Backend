@@ -51,7 +51,7 @@ class MachineTelemetry
     #[ORM\Column(type: Types::BOOLEAN, nullable: true)]
     private ?bool $motorState = null;
 
-    #[ORM\Column(type: Types::SMALLINT, nullable: true, options: ['comment' => 'RPM'])]
+    #[ORM\Column(type: Types::SMALLINT, nullable: true, options: ['comment' => '% (0-100)'])]
     private ?int $motorSpeed = null;
 
     #[ORM\Column(type: Types::BOOLEAN, nullable: true)]

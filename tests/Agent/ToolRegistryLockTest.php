@@ -95,9 +95,13 @@ final class ToolRegistryLockTest extends KernelTestCase
         self::assertSame('Not reported', $data['motorState']);
         self::assertSame('Not reported', $data['motorSpeed']);
         self::assertSame(['temperature' => 'C', 'targetTemperature' => 'C'], $data['units']);
-        self::assertSame('unverified (firmware label unresolved)', $data['motorSpeedUnit']);
+        self::assertSame('percent (0-100, 100 = 2500 steps/s)', $data['motorSpeedUnit']);
         self::assertSame('very stale, telemetry missing', $data['staleness'], 'T5.1 >600 s must be labelled very stale');
-        self::assertSame(900, $data['dataAgeSeconds']);
+        // Wall-clock: the sample was written 900 s ago and this assertion runs
+        // a few milliseconds (or, on a slow machine, a second) later, so the
+        // age is bounded rather than pinned to the exact second.
+        self::assertGreaterThanOrEqual(900, $data['dataAgeSeconds']);
+        self::assertLessThan(930, $data['dataAgeSeconds']);
         self::assertArrayHasKey('recordedAt', $data);
     }
 

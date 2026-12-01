@@ -43,7 +43,7 @@ final class IotApiTest extends WebTestCase
 
     public function testTelemetryIngestPersistsSampleAndRefreshesLastSeen(): void
     {
-        $machine = $this->createMachine('Ingest Unit', 'ingest-unit-'.substr(Uuid::v7()->toBase32(), 0, 8));
+        $machine = $this->createMachine('Ingest Unit', 'ingest-unit-'.bin2hex(random_bytes(4)));
 
         // Ingest is DEVICE-only: authenticate with a per-machine token.
         $this->client->request('POST', '/api/machines/'.$machine->getId()->toRfc4122().'/telemetry', [], [], ['CONTENT_TYPE' => 'application/json', 'HTTP_X_DEVICE_TOKEN' => $this->issueDeviceToken($machine)], (string) json_encode([
@@ -75,7 +75,7 @@ final class IotApiTest extends WebTestCase
 
     public function testDeviceRecordedAtOffsetIsNormalizedToUtc(): void
     {
-        $machine = $this->createMachine('TZ Unit', 'tz-unit-'.substr(Uuid::v7()->toBase32(), 0, 8));
+        $machine = $this->createMachine('TZ Unit', 'tz-unit-'.bin2hex(random_bytes(4)));
 
         $this->client->request('POST', '/api/machines/'.$machine->getId()->toRfc4122().'/telemetry', [], [], ['CONTENT_TYPE' => 'application/json', 'HTTP_X_DEVICE_TOKEN' => $this->issueDeviceToken($machine)], (string) json_encode([
             'temperature' => 200.0,
@@ -92,7 +92,7 @@ final class IotApiTest extends WebTestCase
 
     public function testTelemetryIngestUpdatesMachineStatus(): void
     {
-        $machine = $this->createMachine('Status Unit', 'status-unit-'.substr(Uuid::v7()->toBase32(), 0, 8));
+        $machine = $this->createMachine('Status Unit', 'status-unit-'.bin2hex(random_bytes(4)));
 
         $this->client->request('POST', '/api/machines/'.$machine->getId()->toRfc4122().'/telemetry', [], [], ['CONTENT_TYPE' => 'application/json', 'HTTP_X_DEVICE_TOKEN' => $this->issueDeviceToken($machine)], (string) json_encode([
             'temperature' => 100.0,
@@ -107,7 +107,7 @@ final class IotApiTest extends WebTestCase
 
     public function testTelemetryIngestRejectsEmptyAndOutOfRangePayloads(): void
     {
-        $machine = $this->createMachine('Guard Unit', 'guard-unit-'.substr(Uuid::v7()->toBase32(), 0, 8));
+        $machine = $this->createMachine('Guard Unit', 'guard-unit-'.bin2hex(random_bytes(4)));
         $url = '/api/machines/'.$machine->getId()->toRfc4122().'/telemetry';
         $device = ['HTTP_X_DEVICE_TOKEN' => $this->issueDeviceToken($machine), 'CONTENT_TYPE' => 'application/json'];
 
@@ -121,6 +121,20 @@ final class IotApiTest extends WebTestCase
         $this->client->request('POST', $url, [], [], $device, (string) json_encode(['temperature' => 9999.0]));
         self::assertResponseStatusCodeSame(422);
         self::assertArrayHasKey('temperature', $this->json()['error']['details']);
+
+        // motorSpeed is a PERCENT (0–100), never a raw step/RPM count.
+        $this->client->request('POST', $url, [], [], $device, (string) json_encode(['motorSpeed' => 101]));
+        self::assertResponseStatusCodeSame(422);
+        self::assertArrayHasKey('motorSpeed', $this->json()['error']['details']);
+
+        $this->client->request('POST', $url, [], [], $device, (string) json_encode(['motorSpeed' => -1]));
+        self::assertResponseStatusCodeSame(422);
+        self::assertArrayHasKey('motorSpeed', $this->json()['error']['details']);
+
+        // 100 % is the maximum accepted speed.
+        $this->client->request('POST', $url, [], [], $device, (string) json_encode(['motorSpeed' => 100]));
+        self::assertResponseStatusCodeSame(201);
+        self::assertSame(100, $this->json()['data']['motorSpeed']);
 
         // Unknown field → 422 (payload hygiene).
         $this->client->request('POST', $url, [], [], $device, (string) json_encode(['voltage' => 12.0]));
@@ -137,7 +151,7 @@ final class IotApiTest extends WebTestCase
 
     public function testCommandRequiresKnownCommand(): void
     {
-        $machine = $this->createMachine('Cmd Unit', 'cmd-unit-'.substr(Uuid::v7()->toBase32(), 0, 8));
+        $machine = $this->createMachine('Cmd Unit', 'cmd-unit-'.bin2hex(random_bytes(4)));
         $machine->setStatus(MachineStatus::Idle)->markAsSeen();
         $this->em->flush();
         $url = '/api/machines/'.$machine->getId()->toRfc4122().'/commands';
@@ -151,7 +165,7 @@ final class IotApiTest extends WebTestCase
 
     public function testStartCommandAcceptedFromIdleAndPublishedToTopic(): void
     {
-        $machine = $this->createMachine('Publish Unit', 'publish-unit-'.substr(Uuid::v7()->toBase32(), 0, 8));
+        $machine = $this->createMachine('Publish Unit', 'publish-unit-'.bin2hex(random_bytes(4)));
         $machine->setStatus(MachineStatus::Idle)->markAsSeen();
         $this->em->flush();
 
@@ -171,7 +185,7 @@ final class IotApiTest extends WebTestCase
     public function testCommandRejectedWhenMachineOffline(): void
     {
         // Never seen → offline → every command must be refused.
-        $machine = $this->createMachine('Sleepy Unit', 'sleepy-unit-'.substr(Uuid::v7()->toBase32(), 0, 8));
+        $machine = $this->createMachine('Sleepy Unit', 'sleepy-unit-'.bin2hex(random_bytes(4)));
 
         $this->client->request('POST', '/api/machines/'.$machine->getId()->toRfc4122().'/commands', [], [], ['CONTENT_TYPE' => 'application/json'], (string) json_encode(['command' => 'start']));
 
@@ -182,7 +196,7 @@ final class IotApiTest extends WebTestCase
 
     public function testResumeRejectedUnlessPausedAndSetFanRangeEnforced(): void
     {
-        $machine = $this->createMachine('Range Unit', 'range-unit-'.substr(Uuid::v7()->toBase32(), 0, 8));
+        $machine = $this->createMachine('Range Unit', 'range-unit-'.bin2hex(random_bytes(4)));
         $machine->setStatus(MachineStatus::Idle)->markAsSeen();
         $this->em->flush();
         $url = '/api/machines/'.$machine->getId()->toRfc4122().'/commands';
@@ -202,7 +216,7 @@ final class IotApiTest extends WebTestCase
 
     public function testDashboardEndpointReturnsAggregatedView(): void
     {
-        $machine = $this->createMachine('Dash Unit', 'dash-unit-'.substr(Uuid::v7()->toBase32(), 0, 8));
+        $machine = $this->createMachine('Dash Unit', 'dash-unit-'.bin2hex(random_bytes(4)));
         $machine->markAsSeen();
         $this->em->flush();
 

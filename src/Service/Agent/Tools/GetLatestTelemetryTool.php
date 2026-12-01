@@ -87,7 +87,7 @@ final class GetLatestTelemetryTool implements AgentTool
             'motorState' => $telemetry->getMotorState() ?? $notReported,
             'motorSpeed' => $telemetry->getMotorSpeed() ?? $notReported,
             'units' => ['temperature' => 'C', 'targetTemperature' => 'C'],
-            'motorSpeedUnit' => 'unverified (firmware label unresolved)',
+            'motorSpeedUnit' => 'percent (0-100, 100 = 2500 steps/s)',
             // fanState/filamentSpeed/filamentDiameter/energyConsumption have no
             // hardware source today - null must NEVER reach the model as 0/false.
             'fanState' => $telemetry->getFanState() ?? $notReported,

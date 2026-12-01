@@ -42,6 +42,10 @@ final class TelemetryProcessor
     private const DIAMETER_MIN = 0.5;
     private const DIAMETER_MAX = 4.0;
 
+    /** Motor speed is a PERCENT setting, 0–100 (100 % = 2500 steps/s). */
+    private const MOTOR_SPEED_MIN = 0;
+    private const MOTOR_SPEED_MAX = 100;
+
     /** How far in the future a device-reported recordedAt may be (clock skew). */
     private const RECORDED_AT_FUTURE_TOLERANCE = 'PT5M';
 
@@ -254,8 +258,12 @@ final class TelemetryProcessor
         }
 
         $motorSpeed = $telemetry->getMotorSpeed();
-        if (null !== $motorSpeed && ($motorSpeed < 0 || $motorSpeed > 10000)) {
-            $violations['motorSpeed'][] = 'This value must be between 0 and 10000.';
+        if (null !== $motorSpeed && ($motorSpeed < self::MOTOR_SPEED_MIN || $motorSpeed > self::MOTOR_SPEED_MAX)) {
+            $violations['motorSpeed'][] = sprintf(
+                'This value must be between %d and %d (percent).',
+                self::MOTOR_SPEED_MIN,
+                self::MOTOR_SPEED_MAX,
+            );
         }
 
         // Reject completely empty samples — nothing to store, nothing to plot.

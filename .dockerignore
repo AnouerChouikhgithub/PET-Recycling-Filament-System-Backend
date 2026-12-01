@@ -23,8 +23,6 @@ deploy/certs
 # Local state and tooling output.
 var/
 vendor/
-public/assets/
-assets/vendor/
 node_modules/
 .phpunit.cache/
 .php-cs-fixer.cache/
@@ -45,6 +43,8 @@ tests/
 compose.yaml
 compose.mqtt.yaml
 compose.prod.yaml
+compose.local.yaml
+compose.mqtt.lan.yaml
 
 # Documentation and archived working notes.
 README.md

@@ -26,5 +26,10 @@ when@test:
 
 when@prod:
     framework:
-        # Comma-separated list; deployment must provide it.
-        trusted_headers: '%env(csv:TRUSTED_HEADERS)%'
+        # A FIXED list, on purpose. `trusted_headers` is an array node, so
+        # assigning a single `%env(csv:...)%` string made Config wrap the
+        # resolved ARRAY in a one-element list and the prod kernel could not
+        # boot from a cold cache at all. The header list is therefore static;
+        # TRUSTED_PROXIES is the real security switch (with it empty, no
+        # forwarded header is ever trusted).
+        trusted_headers: ['x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host', 'x-forwarded-port']

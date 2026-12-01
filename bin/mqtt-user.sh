@@ -69,14 +69,18 @@ if docker ps --format '{{.Names}}' | grep -Fxq "$CONTAINER_NAME"; then
 fi
 
 # The password travels on stdin only: never as an argument on this machine.
+# The shell snippet strips a trailing CR: a Windows-sourced value (or a pasted
+# one) can arrive CR-terminated, which would hash "password\r" and lock every
+# real client out with "not authorised".
+READ_PASSWORD='IFS= read -r P; P=$(printf "%s" "$P" | tr -d "\r"); exec mosquitto_passwd -b /mosquitto/config/passwd "$1" "$P"'
 if [ "$RUNNING" -eq 1 ]; then
     echo "Updating broker user '$USERNAME' in running container $CONTAINER_NAME ..."
     printf '%s\n' "$MQTT_USER_PASSWORD" \
-        | docker exec -i "$CONTAINER_NAME" sh -c 'IFS= read -r P; exec mosquitto_passwd -b /mosquitto/config/passwd "$1" "$P"' sh "$USERNAME"
+        | docker exec -i "$CONTAINER_NAME" sh -c "$READ_PASSWORD" sh "$USERNAME"
 else
     echo "Container '$CONTAINER_NAME' is not running — creating docker/mosquitto/passwd with a one-shot container ..."
     printf '%s\n' "$MQTT_USER_PASSWORD" \
-        | docker run --rm -i -v "$CONFIG_DIR:/mosquitto/config" "$IMAGE" sh -c 'IFS= read -r P; exec mosquitto_passwd -b /mosquitto/config/passwd "$1" "$P"' sh "$USERNAME"
+        | docker run --rm -i -v "$CONFIG_DIR:/mosquitto/config" "$IMAGE" sh -c "$READ_PASSWORD" sh "$USERNAME"
 fi
 STATUS=$?
 
