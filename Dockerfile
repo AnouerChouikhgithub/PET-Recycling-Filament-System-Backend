@@ -33,14 +33,9 @@ RUN composer install \
 COPY . .
 RUN composer dump-autoload --no-dev --classmap-authoritative --no-scripts
 
-# 3) Production assets. importmap:install fetches the pinned vendor assets, so
-#    this step needs outbound network access ONCE at build time. APP_SECRET is
-#    deliberately NOT provided: these commands must not need it, and the cache
-#    is warmed at container start with the real runtime environment.
-RUN php bin/console assets:install public --env=prod --no-debug \
- && php bin/console importmap:install --env=prod --no-debug \
- && php bin/console asset-map:compile --env=prod --no-debug
-
+# 3) No asset build step: this image serves a JSON API only. APP_SECRET is
+#    deliberately NOT provided here; the cache is warmed at container start
+#    with the real runtime environment (see docker/entrypoint.sh).
 
 FROM php:8.4-fpm-alpine AS runtime
 
