@@ -325,9 +325,11 @@ Commands: `start` `pause` `resume` `stop` `setTargetTemperature` `setMotorSpeed`
 `setMotorSpeed` takes **percent, 0-100** (`COMMAND_MOTOR_MAX`, default 100).
 The firmware rejects `0 %` — use `stop`/`pause` — and reports that as
 `command_ack accepted=false`, never silently: the audit row then carries
-`ack_status = rejected`. `setFan` is accepted by the backend (0-100 guard) but
-the Mega does not drive a fan, so a real device rejects it; do not build UI on
-it. `setTargetTemperature` is 20-260 C.
+`ack_status = rejected`. `setFan` takes **percent, 0-100** and IS applied by the
+Mega's L298N fan driver (a 20 % stall floor, and 100 % unless the machine is
+idle and cold). The gateway publishes **no fan channel**, so the API cannot
+confirm the applied fan speed — only the Mega's serial console shows it.
+`setTargetTemperature` is 20-260 C.
 
 Guard: offline machines accept nothing; `start` only from idle/error; `resume`
 only from paused; `pause`/`stop` only while running; numeric values within
