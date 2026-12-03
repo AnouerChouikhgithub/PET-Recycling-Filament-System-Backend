@@ -33,6 +33,8 @@
         <env name="MQTT_COMMAND_TTL_SECONDS" value="30" force="true" />
         <env name="MQTT_MAX_PAYLOAD_BYTES" value="4096" force="true" />
         <env name="MQTT_TELEMETRY_MAX_PER_SECOND" value="2" force="true" />
+        <!-- Pinned so connectivity tests do not depend on a local .env value. -->
+        <env name="MACHINE_OFFLINE_AFTER_MINUTES" value="1" force="true" />
     </php>
 
     <extensions>

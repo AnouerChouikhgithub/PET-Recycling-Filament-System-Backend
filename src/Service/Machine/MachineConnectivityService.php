@@ -39,7 +39,10 @@ final class MachineConnectivityService
 
     public function __construct(
         private readonly EntityManagerInterface $em,
-        private readonly int $offlineAfterMinutes = 10,
+        // Default 1 minute: the bench reports telemetry every 2 s, so 60 s of
+        // silence is ~30 missed samples — long enough to ride out one Wi-Fi
+        // retry, short enough that the UI stops claiming a dead machine is live.
+        private readonly int $offlineAfterMinutes = 1,
     ) {
     }
 

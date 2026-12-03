@@ -142,7 +142,7 @@ Tracked templates hold placeholders only. Real values belong in `.env` /
 | `JWT_PASSPHRASE` | no | empty in dev | key passphrase |
 | `CORS_ALLOW_ORIGIN` | no | localhost regex | allowed browser origins |
 | `AUTH_REGISTER_ENABLED` | no | `true` | `false` closes open registration |
-| `MACHINE_OFFLINE_AFTER_MINUTES` | no | `10` | derived-offline threshold |
+| `MACHINE_OFFLINE_AFTER_MINUTES` | no | `1` | derived-offline threshold in minutes (60 s; bench telemetry is every 2 s) |
 | `COMMAND_HEATER_MAX_C` | no | `260` | backend heater safety cap (°C) |
 | `COMMAND_MOTOR_MAX` | no | `100` | backend motor cap (%) |
 | `COMMAND_FAN_MAX` | no | `100` | backend fan cap (%) |
@@ -253,7 +253,8 @@ secondsSinceLastSeen, createdAt, updatedAt, owner}`.
 
 Status values: `idle`, `heating`, `extruding`, `paused`, `error`, `offline`.
 `offline` is **derived, never stored**: a machine is offline when `lastSeenAt`
-is older than `MACHINE_OFFLINE_AFTER_MINUTES`. Devices report only the first five
+is older than `MACHINE_OFFLINE_AFTER_MINUTES` (default `1` = 60 s; the
+bench publishes telemetry every 2 s). Devices report only the first five
 values; the API returns the effective status in `status` and the raw value in
 `reportedStatus`.
 
