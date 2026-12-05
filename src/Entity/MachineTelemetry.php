@@ -57,6 +57,10 @@ class MachineTelemetry
     #[ORM\Column(type: Types::BOOLEAN, nullable: true)]
     private ?bool $fanState = null;
 
+    /** Applied fan duty in percent (0-100), as driven by the Mega. */
+    #[ORM\Column(type: Types::SMALLINT, nullable: true, options: ['comment' => '% (0-100, applied)'])]
+    private ?int $fanSpeed = null;
+
     #[ORM\Column(type: Types::FLOAT, nullable: true, options: ['comment' => 'mm/s'])]
     private ?float $filamentSpeed = null;
 
@@ -177,6 +181,18 @@ class MachineTelemetry
     public function setFanState(?bool $fanState): static
     {
         $this->fanState = $fanState;
+
+        return $this;
+    }
+
+    public function getFanSpeed(): ?int
+    {
+        return $this->fanSpeed;
+    }
+
+    public function setFanSpeed(?int $fanSpeed): static
+    {
+        $this->fanSpeed = $fanSpeed;
 
         return $this;
     }

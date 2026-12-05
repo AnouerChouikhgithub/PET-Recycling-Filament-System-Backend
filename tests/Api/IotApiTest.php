@@ -52,6 +52,8 @@ final class IotApiTest extends WebTestCase
             'heaterState' => true,
             'motorState' => true,
             'motorSpeed' => 42,
+            'fanState' => true,
+            'fanSpeed' => 100,
             'extra' => ['vibrationG' => 0.02],
         ]));
 
@@ -59,6 +61,8 @@ final class IotApiTest extends WebTestCase
         $data = $this->json()['data'];
         self::assertSame(192.4, $data['temperature']);
         self::assertSame(42, $data['motorSpeed']);
+        self::assertSame(100, $data['fanSpeed']);
+        self::assertTrue($data['fanState']);
         self::assertSame(['vibrationG' => 0.02], $data['extra']);
 
         // Ingestion must mark the machine as seen (connectivity signal) —
@@ -135,6 +139,15 @@ final class IotApiTest extends WebTestCase
         $this->client->request('POST', $url, [], [], $device, (string) json_encode(['motorSpeed' => 100]));
         self::assertResponseStatusCodeSame(201);
         self::assertSame(100, $this->json()['data']['motorSpeed']);
+
+        // fanSpeed is a percent as well: 101 is rejected, 0 is a real value.
+        $this->client->request('POST', $url, [], [], $device, (string) json_encode(['fanSpeed' => 101]));
+        self::assertResponseStatusCodeSame(422);
+        self::assertArrayHasKey('fanSpeed', $this->json()['error']['details']);
+
+        $this->client->request('POST', $url, [], [], $device, (string) json_encode(['fanSpeed' => 0]));
+        self::assertResponseStatusCodeSame(201);
+        self::assertSame(0, $this->json()['data']['fanSpeed']);
 
         // Unknown field → 422 (payload hygiene).
         $this->client->request('POST', $url, [], [], $device, (string) json_encode(['voltage' => 12.0]));

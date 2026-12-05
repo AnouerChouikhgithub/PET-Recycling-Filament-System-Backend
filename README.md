@@ -232,6 +232,16 @@ decision.
 | GET | `/api/machines/{id}/sessions` | JWT | owner or admin | — |
 | GET | `/api/machines/{id}/production` | JWT | owner or admin | — |
 | GET | `/api/machines/{id}/recycling` | JWT | owner or admin | — |
+| GET | `/api/machines/{id}/controls` | JWT | owner or admin | — |
+| PUT | `/api/machines/{id}/controls` | JWT | **owner only** | — |
+
+`PUT /controls` persists the desired fans/motor-speed/heater-target state **and**
+dispatches the matching commands (`setFan`; `setMotorSpeed` + `resume`/`pause`;
+`setTargetTemperature` + `start`, or `stop`) through the normal guard → audit →
+MQTT pipeline. The response separates the three truths: `dispatch` (what the
+command did), `applied` (last telemetry values the machine reported) and `acks`
+(the device's `command_ack` per command type). Saving while the machine is
+offline stores the intent and publishes nothing (`dispatch.state = offline`).
 | POST | `/api/machines/{id}/commands` | JWT | **owner only** (admins may read, not command) | — |
 | POST | `/api/agent/chat` | JWT | **owner only** | 20 / 5 min per user + daily token cap |
 | DELETE | `/api/agent/conversations/{id}` | JWT | **owner only** | — |

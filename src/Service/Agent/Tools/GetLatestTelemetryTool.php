@@ -88,9 +88,11 @@ final class GetLatestTelemetryTool implements AgentTool
             'motorSpeed' => $telemetry->getMotorSpeed() ?? $notReported,
             'units' => ['temperature' => 'C', 'targetTemperature' => 'C'],
             'motorSpeedUnit' => 'percent (0-100, 100 = 2500 steps/s)',
-            // fanState/filamentSpeed/filamentDiameter/energyConsumption have no
-            // hardware source today - null must NEVER reach the model as 0/false.
+            // The fan duty is reported by the Mega (applied percent); fanState
+            // is its on/off form. filamentSpeed/filamentDiameter/energyConsumption
+            // have no hardware source today - null must NEVER reach the model as 0.
             'fanState' => $telemetry->getFanState() ?? $notReported,
+            'fanSpeed' => $telemetry->getFanSpeed() ?? $notReported,
             'filamentSpeed' => $telemetry->getFilamentSpeed() ?? $notReported,
             'filamentDiameter' => $telemetry->getFilamentDiameter() ?? $notReported,
             'energyConsumption' => $telemetry->getEnergyConsumption() ?? $notReported,
