@@ -78,6 +78,8 @@ final class TelemetryProcessor
      */
     public function process(Machine $machine, array $payload, bool $markSeen = true): MachineTelemetry
     {
+        $payload = $this->normalizeSensorFault($payload);
+
         $status = null;
         if (\array_key_exists('status', $payload)) {
             if (null !== $payload['status'] && !\is_string($payload['status'])) {
@@ -144,12 +146,58 @@ final class TelemetryProcessor
             'motorState' => $t->getMotorState(),
             'motorSpeed' => $t->getMotorSpeed(),
             'fanState' => $t->getFanState(),
+            'fanSpeed' => $t->getFanSpeed(),
             'filamentSpeed' => $t->getFilamentSpeed(),
             'filamentDiameter' => $t->getFilamentDiameter(),
             'energyConsumption' => $t->getEnergyConsumption(),
             'extra' => $t->getExtra(),
             'recordedAt' => $t->getRecordedAt()->format(\DateTimeInterface::ATOM),
         ];
+    }
+
+    /**
+     * Firmware "impossible reading" sentinel → UNKNOWN temperature + flag.
+     *
+     * The Mega reports -273.15 C when its thermistor input is railed (open or
+     * shorted divider, `thermistor.cpp`): an invalid reading, not a
+     * measurement. Keeping it would fail the range check below and discard the
+     * WHOLE frame — losing liveness, the fan/motor channels and the device's
+     * own `error` status, so a live machine with a dead probe showed up as
+     * offline with a stale temperature. Instead the sample is stored with the
+     * temperature UNKNOWN (null) and `extra.sensorFault = true`, so the UI can
+     * say the reading is missing while still showing a connected machine.
+     *
+     * @param array<string,mixed> $payload
+     *
+     * @return array<string,mixed>
+     */
+    private function normalizeSensorFault(array $payload): array
+    {
+        if (!\array_key_exists('temperature', $payload) || null === $payload['temperature']) {
+            return $payload;
+        }
+
+        if (!\is_int($payload['temperature']) && !\is_float($payload['temperature'])) {
+            return $payload;   // type errors keep their own message
+        }
+
+        // Below TEMPERATURE_MIN by far more than any real ambient: the
+        // firmware sentinel, never a plausible reading.
+        if ((float) $payload['temperature'] > self::TEMPERATURE_MIN - 50.0) {
+            return $payload;
+        }
+
+        $reported = (float) $payload['temperature'];
+        $payload['temperature'] = null;
+        $extra = \is_array($payload['extra'] ?? null) ? $payload['extra'] : [];
+        $extra['sensorFault'] = true;
+        $payload['extra'] = $extra;
+
+        $this->logger->notice('Invalid thermistor reading reported — stored as unknown with a sensor fault.', [
+            'reportedTemperature' => $reported,
+        ]);
+
+        return $payload;
     }
 
     /**
@@ -162,7 +210,7 @@ final class TelemetryProcessor
     {
         $known = [
             'temperature', 'targetTemperature', 'heaterState', 'motorState',
-            'motorSpeed', 'fanState', 'filamentSpeed', 'filamentDiameter',
+            'motorSpeed', 'fanState', 'fanSpeed', 'filamentSpeed', 'filamentDiameter',
             'energyConsumption', 'recordedAt', 'extra',
         ];
         $unknown = array_diff(array_keys($payload), $known);
@@ -199,6 +247,15 @@ final class TelemetryProcessor
                 throw $this->typeViolation('motorSpeed', 'integer');
             }
             $telemetry->setMotorSpeed($payload['motorSpeed']);
+        }
+
+        if (\array_key_exists('fanSpeed', $payload) && null !== $payload['fanSpeed']) {
+            // Reject out-of-range values instead of clamping: a firmware that
+            // reports 120 % is broken and must be visible, not hidden.
+            if (!\is_int($payload['fanSpeed']) || $payload['fanSpeed'] < 0 || $payload['fanSpeed'] > 100) {
+                throw $this->typeViolation('fanSpeed', 'integer 0-100');
+            }
+            $telemetry->setFanSpeed($payload['fanSpeed']);
         }
 
         if (\array_key_exists('extra', $payload) && null !== $payload['extra']) {

@@ -7,6 +7,8 @@ namespace App\Service\IoT;
 use App\Api\Exception\ValidationException;
 use App\Entity\Machine;
 use App\Entity\MachineCommandAudit;
+use App\Entity\MachineCommandType;
+use App\Entity\MachineStatus;
 use App\Repository\MachineCommandAuditRepository;
 use App\Repository\MachineRepository;
 use App\Service\Machine\MachineConnectivityService;
@@ -296,12 +298,46 @@ final class MqttMessageHandler
         }
 
         $audit->acknowledge($accepted ? 'accepted' : 'rejected');
+
+        // The stored lifecycle status follows the DEVICE's accepted ack, not
+        // the instant the HTTP 202 was returned. Before this, a pause kept the
+        // machine "heating" in the database until the next telemetry sample,
+        // so a resume issued right after the pause was refused by the guard
+        // (422) although the device had already paused.
+        if ($accepted) {
+            $target = $this->acceptedStatus($audit->getCommand());
+            if (null !== $target) {
+                $machine->setStatus($target);
+            }
+        }
+
         $this->em->flush();
         $this->count('command_ack');
         $this->logger->info('Command acknowledgement recorded.', [
             'machine' => $identifier,
             'status' => $audit->getAckStatus(),
         ]);
+    }
+
+    /**
+     * Lifecycle status implied by an ACCEPTED lifecycle command.
+     *
+     * `resume` maps to extruding: the guard only lets a resume through from
+     * paused, and resuming a paused extrusion is the normal case. This is an
+     * acceptance-time projection, not a measurement — the device's next
+     * telemetry/status report still overwrites it within one sample period.
+     * A rejected ack changes nothing, and `set*` commands carry no lifecycle
+     * meaning at all.
+     */
+    private function acceptedStatus(MachineCommandType $type): ?MachineStatus
+    {
+        return match ($type) {
+            MachineCommandType::Start => MachineStatus::Heating,
+            MachineCommandType::Pause => MachineStatus::Paused,
+            MachineCommandType::Resume => MachineStatus::Extruding,
+            MachineCommandType::Stop => MachineStatus::Idle,
+            default => null,
+        };
     }
 
     /**

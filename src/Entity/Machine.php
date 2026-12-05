@@ -69,6 +69,39 @@ class Machine
     private bool $deviceTokensEnabled = true;
 
     /**
+     * Desired control state set by the operator (web/mobile).
+     *
+     * Saving these through PUT /api/machines/{id}/controls both persists the
+     * intent and dispatches the matching guarded command (see
+     * MachineControlDispatcher). The persisted intent is NOT proof of
+     * execution: the device's command_ack and telemetry are.
+     * Every column defaults to "off" so an existing machine is unaffected.
+     */
+    #[ORM\Column(type: Types::BOOLEAN, options: ['default' => false])]
+    private bool $fanEnabled = false;
+
+    #[ORM\Column(type: Types::BOOLEAN, options: ['default' => false])]
+    private bool $motorEnabled = false;
+
+    #[ORM\Column(type: Types::BOOLEAN, options: ['default' => false])]
+    private bool $heaterEnabled = false;
+
+    #[ORM\Column(type: Types::SMALLINT, nullable: true, options: ['comment' => 'Desired heater target (deg C), NULL = none set'])]
+    private ?int $targetTemperatureC = null;
+
+    #[ORM\Column(type: Types::SMALLINT, nullable: true, options: ['comment' => 'Desired cooling fan duty (percent, 0-100)'])]
+    private ?int $fanPercent = null;
+
+    #[ORM\Column(type: Types::INTEGER, nullable: true, options: ['comment' => 'Desired stepper travel (steps)'])]
+    private ?int $motorSteps = null;
+
+    #[ORM\Column(type: Types::SMALLINT, nullable: true, options: ['comment' => 'Desired stepper speed (percent of 2500 steps/s, 1-100)'])]
+    private ?int $motorSpeed = null;
+
+    #[ORM\Column(type: Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $controlsUpdatedAt = null;
+
+    /**
      * Reverse side of DeviceToken.machine. Tokens are created/revoked through
      * DeviceTokenRepository (never via this collection) — it exists so the
      * mapping is complete and admin tooling can list a machine's tokens.
@@ -188,6 +221,102 @@ class Machine
     public function setDeviceTokensEnabled(bool $enabled): static
     {
         $this->deviceTokensEnabled = $enabled;
+
+        return $this;
+    }
+
+    public function isFanEnabled(): bool
+    {
+        return $this->fanEnabled;
+    }
+
+    public function setFanEnabled(bool $enabled): static
+    {
+        $this->fanEnabled = $enabled;
+
+        return $this;
+    }
+
+    public function isMotorEnabled(): bool
+    {
+        return $this->motorEnabled;
+    }
+
+    public function setMotorEnabled(bool $enabled): static
+    {
+        $this->motorEnabled = $enabled;
+
+        return $this;
+    }
+
+    public function isHeaterEnabled(): bool
+    {
+        return $this->heaterEnabled;
+    }
+
+    public function setHeaterEnabled(bool $enabled): static
+    {
+        $this->heaterEnabled = $enabled;
+
+        return $this;
+    }
+
+    public function getTargetTemperatureC(): ?int
+    {
+        return $this->targetTemperatureC;
+    }
+
+    public function setTargetTemperatureC(?int $targetC): static
+    {
+        $this->targetTemperatureC = $targetC;
+
+        return $this;
+    }
+
+    public function getFanPercent(): ?int
+    {
+        return $this->fanPercent;
+    }
+
+    public function setFanPercent(?int $percent): static
+    {
+        $this->fanPercent = $percent;
+
+        return $this;
+    }
+
+    public function getMotorSteps(): ?int
+    {
+        return $this->motorSteps;
+    }
+
+    public function setMotorSteps(?int $steps): static
+    {
+        $this->motorSteps = $steps;
+
+        return $this;
+    }
+
+    public function getMotorSpeed(): ?int
+    {
+        return $this->motorSpeed;
+    }
+
+    public function setMotorSpeed(?int $percent): static
+    {
+        $this->motorSpeed = $percent;
+
+        return $this;
+    }
+
+    public function getControlsUpdatedAt(): ?\DateTimeImmutable
+    {
+        return $this->controlsUpdatedAt;
+    }
+
+    public function touchControls(?\DateTimeImmutable $at = null): static
+    {
+        $this->controlsUpdatedAt = $at ?? new \DateTimeImmutable();
 
         return $this;
     }

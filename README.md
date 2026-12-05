@@ -142,7 +142,7 @@ Tracked templates hold placeholders only. Real values belong in `.env` /
 | `JWT_PASSPHRASE` | no | empty in dev | key passphrase |
 | `CORS_ALLOW_ORIGIN` | no | localhost regex | allowed browser origins |
 | `AUTH_REGISTER_ENABLED` | no | `true` | `false` closes open registration |
-| `MACHINE_OFFLINE_AFTER_MINUTES` | no | `10` | derived-offline threshold |
+| `MACHINE_OFFLINE_AFTER_MINUTES` | no | `1` | derived-offline threshold in minutes (60 s; bench telemetry is every 2 s) |
 | `COMMAND_HEATER_MAX_C` | no | `260` | backend heater safety cap (°C) |
 | `COMMAND_MOTOR_MAX` | no | `100` | backend motor cap (%) |
 | `COMMAND_FAN_MAX` | no | `100` | backend fan cap (%) |
@@ -232,6 +232,16 @@ decision.
 | GET | `/api/machines/{id}/sessions` | JWT | owner or admin | — |
 | GET | `/api/machines/{id}/production` | JWT | owner or admin | — |
 | GET | `/api/machines/{id}/recycling` | JWT | owner or admin | — |
+| GET | `/api/machines/{id}/controls` | JWT | owner or admin | — |
+| PUT | `/api/machines/{id}/controls` | JWT | **owner only** | — |
+
+`PUT /controls` persists the desired fans/motor-speed/heater-target state **and**
+dispatches the matching commands (`setFan`; `setMotorSpeed` + `resume`/`pause`;
+`setTargetTemperature` + `start`, or `stop`) through the normal guard → audit →
+MQTT pipeline. The response separates the three truths: `dispatch` (what the
+command did), `applied` (last telemetry values the machine reported) and `acks`
+(the device's `command_ack` per command type). Saving while the machine is
+offline stores the intent and publishes nothing (`dispatch.state = offline`).
 | POST | `/api/machines/{id}/commands` | JWT | **owner only** (admins may read, not command) | — |
 | POST | `/api/agent/chat` | JWT | **owner only** | 20 / 5 min per user + daily token cap |
 | DELETE | `/api/agent/conversations/{id}` | JWT | **owner only** | — |
@@ -253,7 +263,8 @@ secondsSinceLastSeen, createdAt, updatedAt, owner}`.
 
 Status values: `idle`, `heating`, `extruding`, `paused`, `error`, `offline`.
 `offline` is **derived, never stored**: a machine is offline when `lastSeenAt`
-is older than `MACHINE_OFFLINE_AFTER_MINUTES`. Devices report only the first five
+is older than `MACHINE_OFFLINE_AFTER_MINUTES` (default `1` = 60 s; the
+bench publishes telemetry every 2 s). Devices report only the first five
 values; the API returns the effective status in `status` and the raw value in
 `reportedStatus`.
 
@@ -325,9 +336,11 @@ Commands: `start` `pause` `resume` `stop` `setTargetTemperature` `setMotorSpeed`
 `setMotorSpeed` takes **percent, 0-100** (`COMMAND_MOTOR_MAX`, default 100).
 The firmware rejects `0 %` — use `stop`/`pause` — and reports that as
 `command_ack accepted=false`, never silently: the audit row then carries
-`ack_status = rejected`. `setFan` is accepted by the backend (0-100 guard) but
-the Mega does not drive a fan, so a real device rejects it; do not build UI on
-it. `setTargetTemperature` is 20-260 C.
+`ack_status = rejected`. `setFan` takes **percent, 0-100** and IS applied by the
+Mega's L298N fan driver (a 20 % stall floor, and 100 % unless the machine is
+idle and cold). The gateway publishes **no fan channel**, so the API cannot
+confirm the applied fan speed — only the Mega's serial console shows it.
+`setTargetTemperature` is 20-260 C.
 
 Guard: offline machines accept nothing; `start` only from idle/error; `resume`
 only from paused; `pause`/`stop` only while running; numeric values within

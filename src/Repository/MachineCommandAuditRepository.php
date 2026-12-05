@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Repository;
 
+use App\Entity\Machine;
 use App\Entity\MachineCommandAudit;
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
 use Doctrine\Persistence\ManagerRegistry;
@@ -16,5 +17,29 @@ final class MachineCommandAuditRepository extends ServiceEntityRepository
     public function __construct(ManagerRegistry $registry)
     {
         parent::__construct($registry, MachineCommandAudit::class);
+    }
+
+    /**
+     * Newest-first audit rows of one machine, for the controls view (which
+     * shows whether the last command was acknowledged by the device).
+     *
+     * Bounded on purpose: ack display only ever needs the latest row per
+     * command type, never the full audit history.
+     *
+     * @return list<MachineCommandAudit>
+     */
+    public function findRecentForMachine(Machine $machine, int $limit = 40): array
+    {
+        /** @var list<MachineCommandAudit> $rows */
+        $rows = $this->createQueryBuilder('a')
+            ->andWhere('a.machine = :machine')
+            ->setParameter('machine', $machine)
+            ->orderBy('a.createdAt', 'DESC')
+            ->addOrderBy('a.id', 'DESC')
+            ->setMaxResults($limit)
+            ->getQuery()
+            ->getResult();
+
+        return $rows;
     }
 }

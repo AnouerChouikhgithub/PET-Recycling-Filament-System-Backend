@@ -9,6 +9,7 @@ use App\Entity\MachineCommandAudit;
 use App\Entity\MachineCommandType;
 use App\Entity\MachineStatus;
 use App\Repository\MachineRepository;
+use App\Service\IoT\MachineCommandGuard;
 use App\Service\IoT\MqttConfig;
 use App\Service\IoT\MqttMessageHandler;
 use App\Service\IoT\MqttTopicBuilder;
@@ -341,7 +342,78 @@ final class MqttMessageHandlerTest extends KernelTestCase
         self::assertSame($firstAt, $second->getAcknowledgedAt()?->format(\DateTimeInterface::ATOM));
     }
 
+    public function testAcceptedPauseAckMovesTheStoredStatusSoResumeIsAccepted(): void
+    {
+        $machine = $this->createMachine('ack-pause', MachineStatus::Heating);
+        $this->connectivity->markSeen($machine);
+        $audit = $this->createAuditOf($machine, MachineCommandType::Pause);
+
+        $this->handler->handle(
+            $this->topics->events($machine->getIdentifier()),
+            (string) json_encode(['type' => 'command_ack', 'commandId' => $audit->getId()->toRfc4122(), 'accepted' => true, 'reason' => 0]),
+        );
+
+        $reloaded = $this->reload($machine);
+        self::assertSame(
+            MachineStatus::Paused,
+            $reloaded->getStatus(),
+            'the accepted ack moves the stored status, not the next telemetry sample',
+        );
+
+        /** @var MachineCommandGuard $guard */
+        $guard = static::getContainer()->get(MachineCommandGuard::class);
+        self::assertNull(
+            $guard->guard($reloaded, MachineCommandType::Resume, ['command' => 'resume']),
+            'resume is no longer refused (422) once the pause was acknowledged',
+        );
+    }
+
+    public function testRejectedAckLeavesTheStoredStatusAlone(): void
+    {
+        $machine = $this->createMachine('ack-refused', MachineStatus::Heating);
+        $this->connectivity->markSeen($machine);
+        $audit = $this->createAuditOf($machine, MachineCommandType::Stop);
+
+        $this->handler->handle(
+            $this->topics->events($machine->getIdentifier()),
+            (string) json_encode(['type' => 'command_ack', 'commandId' => $audit->getId()->toRfc4122(), 'accepted' => false, 'reason' => 4]),
+        );
+
+        self::assertSame(
+            MachineStatus::Heating,
+            $this->reload($machine)->getStatus(),
+            'a rejected command must never move the lifecycle status',
+        );
+    }
+
+    public function testAcceptedSetCommandDoesNotTouchTheLifecycleStatus(): void
+    {
+        $machine = $this->createMachine('ack-set', MachineStatus::Extruding);
+        $this->connectivity->markSeen($machine);
+        $audit = $this->createAuditOf($machine, MachineCommandType::SetFan, 60.0);
+
+        $this->handler->handle(
+            $this->topics->events($machine->getIdentifier()),
+            (string) json_encode(['type' => 'command_ack', 'commandId' => $audit->getId()->toRfc4122(), 'accepted' => true, 'reason' => 0]),
+        );
+
+        self::assertSame(
+            MachineStatus::Extruding,
+            $this->reload($machine)->getStatus(),
+            'parameter commands carry no lifecycle meaning',
+        );
+    }
+
     // ---------------------------------------------------------------- helpers
+
+    private function createAuditOf(Machine $machine, MachineCommandType $type, ?float $value = null): MachineCommandAudit
+    {
+        $audit = new MachineCommandAudit($machine, null, $type, $value);
+        $this->em->persist($audit);
+        $this->em->flush();
+
+        return $audit;
+    }
 
     private function createAudit(Machine $machine): MachineCommandAudit
     {
