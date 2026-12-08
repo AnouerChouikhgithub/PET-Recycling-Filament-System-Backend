@@ -103,6 +103,39 @@ final class MqttMessageHandlerTest extends KernelTestCase
         self::assertSame(MachineStatus::Extruding, $reloaded->getStatus());
     }
 
+    public function testFaultCodeFromTheTelemetryFrameIsStoredAndMissingStaysNull(): void
+    {
+        $machine = $this->createMachine('fault');
+        $topic = $this->topics->telemetry($machine->getIdentifier());
+
+        $this->handler->handle($topic, (string) json_encode([
+            'temperature' => 120.0,
+            'faultCode' => 3,
+            'status' => 'error',
+            'recordedAt' => '2026-01-01T00:00:00+00:00',
+        ]));
+
+        $row = $this->em->getConnection()->fetchAssociative(
+            'SELECT fault_code FROM machine_telemetry WHERE machine_id = ? ORDER BY recorded_at DESC LIMIT 1',
+            [$machine->getId()->toRfc4122()],
+        );
+        self::assertIsArray($row);
+        self::assertSame(3, (int) $row['fault_code'], 'the Mega fault code reaches the column');
+
+        // The next frame reports no code at all: NULL (not reported), never 0.
+        $this->handler->handle($topic, (string) json_encode([
+            'temperature' => 121.0,
+            'recordedAt' => '2026-01-01T00:00:02+00:00',
+        ]));
+
+        $missing = $this->em->getConnection()->fetchAssociative(
+            'SELECT fault_code FROM machine_telemetry WHERE machine_id = ? ORDER BY recorded_at DESC LIMIT 1',
+            [$machine->getId()->toRfc4122()],
+        );
+        self::assertIsArray($missing);
+        self::assertNull($missing['fault_code'], 'an omitted fault code is not stored as 0');
+    }
+
     public function testUnknownMachineIsDroppedAndNeverCreated(): void
     {
         $before = $this->totalTelemetryRows();
@@ -289,6 +322,53 @@ final class MqttMessageHandlerTest extends KernelTestCase
         $row = $this->em->getRepository(MachineCommandAudit::class)->find($audit->getId());
         self::assertInstanceOf(MachineCommandAudit::class, $row);
         self::assertSame('rejected', $row->getAckStatus());
+    }
+
+    public function testRejectedAckStoresTheDeviceReasonCode(): void
+    {
+        $machine = $this->createMachine('ack-reason');
+        $audit = $this->createAudit($machine);
+
+        $this->handler->handle(
+            $this->topics->events($machine->getIdentifier()),
+            (string) json_encode(['type' => 'command_ack', 'commandId' => $audit->getId()->toRfc4122(), 'accepted' => false, 'reason' => 3]),
+        );
+
+        $row = $this->em->getRepository(MachineCommandAudit::class)->find($audit->getId());
+        self::assertInstanceOf(MachineCommandAudit::class, $row);
+        self::assertSame('rejected', $row->getAckStatus());
+        self::assertSame(3, $row->getAckReason(), 'the device reason code is stored on the audit row');
+    }
+
+    public function testAckWithoutAReasonStoresNullNotZero(): void
+    {
+        $machine = $this->createMachine('ack-no-reason');
+        $audit = $this->createAudit($machine);
+
+        $this->handler->handle(
+            $this->topics->events($machine->getIdentifier()),
+            (string) json_encode(['type' => 'command_ack', 'commandId' => $audit->getId()->toRfc4122(), 'accepted' => true]),
+        );
+
+        $row = $this->em->getRepository(MachineCommandAudit::class)->find($audit->getId());
+        self::assertInstanceOf(MachineCommandAudit::class, $row);
+        self::assertSame('accepted', $row->getAckStatus());
+        self::assertNull($row->getAckReason(), 'an omitted reason is not reported, never 0');
+    }
+
+    public function testNonIntegerAckReasonIsDropped(): void
+    {
+        $machine = $this->createMachine('ack-bad-reason');
+        $audit = $this->createAudit($machine);
+
+        $this->handler->handle(
+            $this->topics->events($machine->getIdentifier()),
+            (string) json_encode(['type' => 'command_ack', 'commandId' => $audit->getId()->toRfc4122(), 'accepted' => false, 'reason' => '3']),
+        );
+
+        $row = $this->em->getRepository(MachineCommandAudit::class)->find($audit->getId());
+        self::assertInstanceOf(MachineCommandAudit::class, $row);
+        self::assertFalse($row->isAcknowledged(), 'a malformed reason makes the whole ack malformed');
     }
 
     public function testAckForAnotherMachineIsIgnored(): void

@@ -219,7 +219,7 @@ decision.
 |---|---|---|---|---|
 | GET | `/api/health` | public | — | 120 / min per IP |
 | POST | `/api/auth/register` | public | — | 3 / 10 min per IP |
-| POST | `/api/auth/login` | public | — | 5 / 5 min per IP |
+| POST | `/api/auth/login` | public | — | 5 / 5 min per IP (unlimited in dev/test) |
 | POST | `/api/auth/token/refresh` | refresh token | token owner | 30 / 5 min per IP |
 | POST | `/api/auth/logout` | JWT + refresh token | caller's token only | — |
 | GET | `/api/me` | JWT | self | — |
@@ -235,13 +235,30 @@ decision.
 | GET | `/api/machines/{id}/controls` | JWT | owner or admin | — |
 | PUT | `/api/machines/{id}/controls` | JWT | **owner only** | — |
 
-`PUT /controls` persists the desired fans/motor-speed/heater-target state **and**
-dispatches the matching commands (`setFan`; `setMotorSpeed` + `resume`/`pause`;
-`setTargetTemperature` + `start`, or `stop`) through the normal guard → audit →
-MQTT pipeline. The response separates the three truths: `dispatch` (what the
-command did), `applied` (last telemetry values the machine reported) and `acks`
-(the device's `command_ack` per command type). Saving while the machine is
-offline stores the intent and publishes nothing (`dispatch.state = offline`).
+`PUT /controls` accepts `fanLinked`, `fanPercent`, `fanAPercent`, `fanBPercent`,
+`targetTemperatureC`, `motorSpeed` and `fanOn`/`motorOn`/`heaterOn`, persists the
+desired state **and** dispatches the matching commands through the normal
+guard → audit → MQTT pipeline. **Apply sends the value only:**
+
+| What the request carries | What is dispatched |
+|---|---|
+| `targetTemperatureC` | `setTargetTemperature` only — **never** `start` |
+| `motorSpeed` | `setMotorSpeed` only — a speed never resumes a paused session |
+| `fanLinked: true` | one `setFan <percent>` |
+| `fanLinked: false` | `setFanA <percent>` and `setFanB <percent>` |
+| `heaterOn: true` | `setTargetTemperature` + `start`; **422** with a plain sentence when no target has been saved (there is no silent 245 °C default) |
+| `heaterOn: false` | `stop` (heating and motor off) |
+| `motorOn: false` | `pause` |
+| `motorOn: true` | `setMotorSpeed` first, then `resume` when the machine is paused |
+
+The response separates the three truths: `dispatch` (what happened to this
+request's commands, including a `message` that says why nothing was sent),
+`applied` (the last telemetry values the machine reported, including
+`fanAPercent`/`fanBPercent`) and `acks` (the device's `command_ack` per command
+type, with `reason`/`reasonText`). A plan that maps to nothing answers 200 with
+`dispatch.state = unchanged` **and an explicit sentence** — never a silent
+success. Saving while the machine is offline stores the intent and publishes
+nothing (`dispatch.state = offline`).
 | POST | `/api/machines/{id}/commands` | JWT | **owner only** (admins may read, not command) | — |
 | POST | `/api/agent/chat` | JWT | **owner only** | 20 / 5 min per user + daily token cap |
 | DELETE | `/api/agent/conversations/{id}` | JWT | **owner only** | — |
@@ -275,10 +292,25 @@ Telemetry sample (all channels nullable; any subset is valid):
   "id": "uuid", "machineId": "uuid",
   "temperature": 192.4, "targetTemperature": 195.0,
   "heaterState": true, "motorState": true, "motorSpeed": 42, "fanState": true,
-  "filamentSpeed": 3.1, "filamentDiameter": 1.75, "energyConsumption": 60.5,
-  "extra": { }, "recordedAt": "2026-09-30T01:00:00+00:00"
+  "fanSpeed": 70, "fanSpeedA": 70, "fanSpeedB": 40,
+  "faultCode": 4, "filamentSpeed": 3.1, "filamentDiameter": 1.75,
+  "energyConsumption": 60.5, "extra": { },
+  "recordedAt": "2026-09-30T01:00:00+00:00"
 }
 ```
+
+`fanSpeed` is the linked fan duty and equals `max(fanSpeedA, fanSpeedB)`;
+`fanSpeedA`/`fanSpeedB` are the APPLIED duty of each fan (percent 0-100). All
+three are nullable, and **a channel the device did not report is `null`, never
+`0`**. Out-of-range values are rejected, not clamped.
+
+`faultCode` is the Mega's own `FaultCode` (0-6: `0` none, `1` sensor,
+`2` over-temperature, `3` heater no-rise, `4` thermal runaway, `5` cold-extrusion
+interlock, `6` watchdog). It is nullable and **NULL means the device did not
+report a code — it is never exposed as 0**. Each sample also carries `fault`:
+`{code, title, meaning, safeUserActions}` built from the single server-side
+`FaultCodeTable`, or `null` when nothing was reported, so web, mobile and the
+agent all read one code-to-text table.
 
 `GET /telemetry?limit=&offset=&since=` returns newest first (`limit` ≤ 200,
 `since` is ISO-8601; relative or impossible dates → 422).
@@ -331,16 +363,20 @@ avgTemperature, notes, recycledAt}`.
   "deviceAcknowledged": false, "sentAt": "…", "expiresAt": "…" } }
 ```
 
-Commands: `start` `pause` `resume` `stop` `setTargetTemperature` `setMotorSpeed` `setFan`.
+Commands: `start` `pause` `resume` `stop` `setTargetTemperature` `setMotorSpeed` `setFan` `setFanA` `setFanB`.
+(`setFan` drives both fans at one duty; `setFanA`/`setFanB` drive one fan each.)
 
 `setMotorSpeed` takes **percent, 0-100** (`COMMAND_MOTOR_MAX`, default 100).
 The firmware rejects `0 %` — use `stop`/`pause` — and reports that as
 `command_ack accepted=false`, never silently: the audit row then carries
-`ack_status = rejected`. `setFan` takes **percent, 0-100** and IS applied by the
-Mega's L298N fan driver (a 20 % stall floor, and 100 % unless the machine is
-idle and cold). The gateway publishes **no fan channel**, so the API cannot
-confirm the applied fan speed — only the Mega's serial console shows it.
-`setTargetTemperature` is 20-260 C.
+`ack_status = rejected`. `setFan`, `setFanA` and `setFanB` all take **percent,
+0-100** and share ONE range check in the guard; the Mega applies the value and
+reports the duty it really used. The Mega applies a 20 % stall floor while hot
+or not idle, so the applied duty can differ from the commanded one —
+`fanSpeed`/`fanSpeedA`/`fanSpeedB` in telemetry are the applied values, and
+`fanPercent`/`fanAPercent`/`fanBPercent` in `/controls` are what the operator
+commanded. The UI must label them that way and must never claim the stepper or
+a fan is connected. `setTargetTemperature` is 20-260 C.
 
 Guard: offline machines accept nothing; `start` only from idle/error; `resume`
 only from paused; `pause`/`stop` only while running; numeric values within
@@ -403,13 +439,23 @@ all channels nullable:
 ```json
 { "temperature": 192.4, "targetTemperature": 245.0, "heaterState": true,
   "motorState": true, "motorSpeed": 42,
+  "fanSpeed": 70, "fanSpeedA": 70, "fanSpeedB": 40, "faultCode": 0,
   "recordedAt": "2026-01-01T00:00:00+00:00", "status": "extruding" }
 ```
 
+The gateway forwards the Mega's UART `T` frame, which appends `fanAPct` and
+`fanBPct` AFTER `fanPct` (additive; the frame version stays `1`). The consumer
+publishes `fanSpeedA`/`fanSpeedB` from those fields and keeps
+`fanSpeed = max(fanSpeedA, fanSpeedB)`. All three are optional: a channel that
+was not in the frame is stored NULL ("not reported"), never `0`. `faultCode`
+(0-6) is published on every sample and is kept (0 = no fault, NULL/omitted =
+not reported).
+
 `temperature`/`targetTemperature`/`heaterState`/`motorState` are backed by
-current hardware. `motorSpeed`, `fanState`, `filamentSpeed`, `filamentDiameter`,
-`energyConsumption`, `extra` and `status` are accepted and stored but not
-reported by the current hardware. Identity comes from the topic only; a payload
+current hardware. `faultCode` (Mega `FaultCode`, integer 0-6; omitted = not
+reported, never 0), `motorSpeed`, `fanState`, `filamentSpeed`, `filamentDiameter`,
+`energyConsumption`, `extra` and `status` are accepted and stored but not all of
+them are reported by the current hardware. Identity comes from the topic only; a payload
 naming another machine is rejected.
 
 **`motorSpeed` is PERCENT, 0-100** (100 % = 2500 steps/s); only the ESP32
@@ -432,9 +478,25 @@ publishes real acknowledgements here (read from the firmware contract):
 gateway itself emits failure acks for expiry/timeout. The consumer matches the
 ack to `machine_command_audit` by **command id and machine** and stores the
 first terminal state in nullable `acknowledged_at` / `ack_status`
-(`accepted`|`rejected`). Unknown ids, foreign machines, duplicates and
-malformed payloads are ignored and counted; payloads are never logged. Other
-event types remain validated + logged metadata-only with no side effects.
+(`accepted`|`rejected`) plus the raw `reason` in `ack_reason`. An omitted reason
+stays NULL — "not reported" is never `0` — and a non-integer reason makes the
+whole ack malformed, so nothing is stored. `GET /controls` turns the code into
+one plain sentence (`acks.<command>.reasonText`):
+
+| `reason` | Meaning |
+|---|---|
+| 0 | accepted by the device |
+| 1 | the device does not support this command |
+| 2 | the machine is in the wrong state for this command |
+| 3 | the value is outside the range the machine accepts |
+| 7 | the command had already expired |
+| 8 | the device did not answer in time |
+| 9 | the machine reports itself as unhealthy |
+
+An unlisted code is stored and exposed as-is with `reasonText: null`; nothing
+is invented for it. Unknown ids, foreign machines, duplicates and malformed
+payloads are ignored and counted; payloads are never logged. Other event types
+remain validated + logged metadata-only with no side effects.
 
 Commands:
 
@@ -451,6 +513,9 @@ the wire.
 ### Consumer
 
 ```bash
+powershell -NoProfile -ExecutionPolicy Bypass -File bin/mqtt-consumer.ps1   # supervisor: --max-runtime=86400, restarts after every exit
+bin/mqtt-consumer.sh                                                   # same supervisor for Linux/macOS
+# both append every run to var/log/mqtt-consumer-YYYYMMDD.log (one file per day)
 php bin/console app:mqtt:consume                       # 1 h / 10 000 messages, clean exit
 php bin/console app:mqtt:consume --max-runtime=0       # until SIGINT/SIGTERM or the stop file
 php bin/console app:mqtt:consume --memory-limit=256M   # exits non-zero at 90% of the limit
@@ -512,10 +577,13 @@ Restart the broker after adding a user (`mosquitto_passwd` is read at startup).
 
 It refuses any broker that is not loopback (`--host` must be 127.0.0.1 /
 localhost / ::1), takes its password only from `MQTT_DEVICE_PASSWORD`, and
-prints `SIMULATED` on every line. Reason codes it emits: `0` accepted,
-`1` expired (the envelope's `expiresAt` already passed), `2` unsupported
-(`setFan`, unknown type), `3` out of range, `4` `setMotorSpeed 0` (firmware
-rule: use stop/pause).
+prints `SIMULATED` on every line. Ack reason codes it emits follow the shared
+contract: `0` accepted, `1` unsupported, `2` invalid state, `3` invalid value
+(out of range, and `setMotorSpeed 0` — the firmware rule is stop/pause),
+`7` expired (the envelope's `expiresAt` already passed), `8` timeout,
+`9` unhealthy. The firmware must send these same numbers: the backend stores
+the raw code and explains it with `AckReason`, so a code the table does not
+know stays `reasonText: null`.
 
 ### ACL proof (verified per operation)
 
@@ -772,8 +840,9 @@ of this repository.
   refuses to run without them. Refresh tokens are single-use and hashed; the
   mobile client stores and rotates them (single-flight, SecureStore), while the
   web deliberately keeps only the short-lived access token.
-* Auth surface is rate-limited per IP (login 5/5 min, register 3/10 min, refresh
-  30/5 min). Behind a proxy, set `TRUSTED_PROXIES` so `getClientIp()` is
+* Auth surface is rate-limited per IP: login 5/5 min in production (dev and
+  test switch that limiter to `no_limit`, so local sign-in is unlimited),
+  register 3/10 min, refresh 30/5 min. Behind a proxy, set `TRUSTED_PROXIES` so `getClientIp()` is
   trustworthy; with it empty, `X-Forwarded-For` is ignored and the direct peer
   address is used. The forwarded-header list in prod is fixed
   (`x-forwarded-for`, `-proto`, `-host`, `-port`) — it used to come from

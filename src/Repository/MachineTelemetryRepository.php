@@ -49,8 +49,9 @@ class MachineTelemetryRepository extends ServiceEntityRepository
         $rows = $this->historyQueryBuilder($machine, $since)
             ->select(
                 't.id', 't.temperature', 't.targetTemperature', 't.heaterState',
-                't.motorState', 't.motorSpeed', 't.fanState', 't.fanSpeed', 't.filamentSpeed',
-                't.filamentDiameter', 't.energyConsumption', 't.extra', 't.recordedAt'
+                't.motorState', 't.motorSpeed', 't.fanState', 't.fanSpeed',
+                't.fanSpeedA', 't.fanSpeedB', 't.faultCode',
+                't.filamentSpeed', 't.filamentDiameter', 't.energyConsumption', 't.extra', 't.recordedAt'
             )
             ->setMaxResults(max(1, min($limit, self::HARD_MAX_LIMIT)))
             ->setFirstResult(max(0, $offset))
@@ -67,6 +68,9 @@ class MachineTelemetryRepository extends ServiceEntityRepository
                 'motorSpeed' => $r['motorSpeed'],
                 'fanState' => $r['fanState'],
                 'fanSpeed' => $r['fanSpeed'],
+                'fanSpeedA' => $r['fanSpeedA'],
+                'fanSpeedB' => $r['fanSpeedB'],
+                'faultCode' => $r['faultCode'],
                 'filamentSpeed' => $r['filamentSpeed'],
                 'filamentDiameter' => $r['filamentDiameter'],
                 'energyConsumption' => $r['energyConsumption'],

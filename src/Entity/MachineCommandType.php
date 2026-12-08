@@ -24,7 +24,12 @@ enum MachineCommandType: string
     case Stop = 'stop';
     case SetTargetTemperature = 'setTargetTemperature';
     case SetMotorSpeed = 'setMotorSpeed';
+    /** Both fans at one duty (machine.fanLinked = true). */
     case SetFan = 'setFan';
+    /** Fan A alone (machine.fanLinked = false). */
+    case SetFanA = 'setFanA';
+    /** Fan B alone (machine.fanLinked = false). */
+    case SetFanB = 'setFanB';
 
     /** @return list<string> */
     public static function values(): array
@@ -39,6 +44,6 @@ enum MachineCommandType: string
      */
     public static function parameterized(): array
     {
-        return [self::SetTargetTemperature, self::SetMotorSpeed, self::SetFan];
+        return [self::SetTargetTemperature, self::SetMotorSpeed, self::SetFan, self::SetFanA, self::SetFanB];
     }
 }

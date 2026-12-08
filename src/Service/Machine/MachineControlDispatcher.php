@@ -17,16 +17,27 @@ use App\Service\IoT\MachineCommandService;
  *
  * Mapping (the firmware has no on/off flag for any of the three outputs):
  *
- *   fans      → setFan <percent>            (0 % = off; the Mega applies its
- *                                            own 100 % safety floor while hot
- *                                            or not idle, and reports what it
- *                                            really applied in telemetry)
+ *   fans, linked (fanLinked true, the default)
+ *             → setFan <percent>            (one duty for both fans; 0 % = off.
+ *                                            The Mega applies its own 100 %
+ *                                            safety floor while hot or not idle
+ *                                            and reports what it really applied)
+ *   fans, unlinked (fanLinked false)
+ *             → setFanA <percent> + setFanB <percent>
+ *                                           (each fan gets its own command)
  *   motor on  → setMotorSpeed <percent> [+ resume when paused]
  *   motor off → pause                       (stops the motor, the heater keeps
  *                                            regulating — the firmware
  *                                            rejects a 0 % speed command)
+ *   motor speed only
+ *             → setMotorSpeed               (a speed change never resumes a
+ *                                            paused session)
  *   heater on → setTargetTemperature <°C> [+ start when idle]
  *   heater off→ stop                        (heating and motor off, COOLING)
+ *   targetTemperatureC present
+ *             → setTargetTemperature only    (never `start`: the Mega stores the
+ *                                            setpoint and does not heat until
+ *                                            an explicit start)
  *
  * Only the fields changed by the request are dispatched, so re-saving one
  * tile never re-sends the other two. Dispatch goes through the normal command
@@ -56,13 +67,20 @@ final class MachineControlDispatcher
     /**
      * @param array<string, mixed> $payload the control fields changed by this request
      *
-     * @return array{state: string, commands: list<array{command: string, value: float|null, state: string, commandId: string|null, error: string|null}>}
+     * @return array{state: string, commands: list<array{command: string, value: float|null, state: string, commandId: string|null, error: string|null}>, message: string}
      */
     public function dispatch(Machine $machine, array $payload): array
     {
         $plan = $this->plan($machine, $payload);
         if ([] === $plan) {
-            return ['state' => self::STATE_UNCHANGED, 'commands' => []];
+            // A no-op must LOOK like a no-op. Before this, an empty or refused
+            // plan answered 200 with `state: unchanged` and no explanation, so
+            // the operator could not tell "sent" from "nothing happened".
+            return [
+                'state' => self::STATE_UNCHANGED,
+                'commands' => [],
+                'message' => $this->unchangedMessage($payload),
+            ];
         }
 
         // Intent is saved either way; without a reachable machine nothing is
@@ -74,6 +92,7 @@ final class MachineControlDispatcher
                     static fn (array $step): array => self::result($step, 'not_sent', null, 'Machine is offline — nothing was published.'),
                     $plan,
                 ),
+                'message' => 'Machine is offline — the values were saved, but no command was published.',
             ];
         }
 
@@ -101,7 +120,25 @@ final class MachineControlDispatcher
         return [
             'state' => $allSent ? self::STATE_SENT : self::STATE_PARTIAL,
             'commands' => $results,
+            'message' => $allSent
+                ? 'All commands were published to the broker. A device acknowledgement is still required.'
+                : 'Some commands were published; at least one was refused or could not be published.',
         ];
+    }
+
+    /**
+     * One plain sentence for an empty plan, so "nothing was sent" is never
+     * silent.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function unchangedMessage(array $payload): string
+    {
+        if (false === ($payload['heaterOn'] ?? null)) {
+            return 'No command was sent: the machine is not heating or running, so there is nothing to stop.';
+        }
+
+        return 'No command was sent: this request needs no change on the machine.';
     }
 
     /**
@@ -114,11 +151,29 @@ final class MachineControlDispatcher
         $plan = [];
         $status = $machine->getStatus();
 
-        if (\array_key_exists('fanOn', $payload) || \array_key_exists('fanPercent', $payload)) {
-            $percent = $machine->isFanEnabled()
-                ? ($machine->getFanPercent() ?? MachineControlService::DEFAULT_FAN_PERCENT)
-                : 0;
-            $plan[] = ['command' => MachineCommandType::SetFan, 'value' => (float) $percent];
+        /*
+         * Fans. The saved linkage decides WHICH command is sent, never how many
+         * fans the operator asked about: linked sends one `setFan`, unlinked
+         * sends `setFanA` and `setFanB`. A fan with no saved duty falls back to
+         * the documented default, and an "off" state sends 0 % rather than
+         * guessing a speed.
+         */
+        if ([] !== array_intersect(['fanOn', 'fanPercent', 'fanAPercent', 'fanBPercent', 'fanLinked'], array_keys($payload))) {
+            if ($machine->isFanLinked()) {
+                $linked = $machine->isFanEnabled()
+                    ? ($machine->getFanPercent() ?? MachineControlService::DEFAULT_FAN_PERCENT)
+                    : 0;
+                $plan[] = ['command' => MachineCommandType::SetFan, 'value' => (float) $linked];
+            } else {
+                $fanA = $machine->isFanEnabled()
+                    ? ($machine->getFanAPercent() ?? MachineControlService::DEFAULT_FAN_PERCENT)
+                    : 0;
+                $fanB = $machine->isFanEnabled()
+                    ? ($machine->getFanBPercent() ?? MachineControlService::DEFAULT_FAN_PERCENT)
+                    : 0;
+                $plan[] = ['command' => MachineCommandType::SetFanA, 'value' => (float) $fanA];
+                $plan[] = ['command' => MachineCommandType::SetFanB, 'value' => (float) $fanB];
+            }
         }
 
         if (\array_key_exists('motorOn', $payload)
@@ -132,7 +187,9 @@ final class MachineControlDispatcher
             ];
 
             if ($machine->isMotorEnabled()) {
-                if (MachineStatus::Paused === $status) {
+                // `resume` is the motor ON switch, not a side effect of a speed
+                // change: a new speed must never restart a paused session.
+                if (\array_key_exists('motorOn', $payload) && MachineStatus::Paused === $status) {
                     $plan[] = ['command' => MachineCommandType::Resume, 'value' => null];
                 }
             } elseif ($this->motorStoppable($status)) {
@@ -140,20 +197,37 @@ final class MachineControlDispatcher
             }
         }
 
-        if (\array_key_exists('heaterOn', $payload) || \array_key_exists('targetTemperatureC', $payload)) {
-            if ($machine->isHeaterEnabled()) {
-                $plan[] = [
-                    'command' => MachineCommandType::SetTargetTemperature,
-                    'value' => (float) ($machine->getTargetTemperatureC() ?? MachineControlService::DEFAULT_TARGET_C),
-                ];
-                // `start` only enters HEATING from idle/error; once heating or
-                // running the new setpoint is enough.
-                if (!\in_array($status, [MachineStatus::Heating, MachineStatus::Extruding, MachineStatus::Paused], true)) {
-                    $plan[] = ['command' => MachineCommandType::Start, 'value' => null];
-                }
-            } elseif ($this->motorStoppable($status)) {
-                $plan[] = ['command' => MachineCommandType::Stop, 'value' => null];
+        $targetDispatched = false;
+
+        if (true === ($payload['heaterOn'] ?? null) && null !== $machine->getTargetTemperatureC()) {
+            // Heater ON = set the saved setpoint, then `start` when the machine
+            // is not already heating/running/paused.
+            $plan[] = [
+                'command' => MachineCommandType::SetTargetTemperature,
+                'value' => (float) $machine->getTargetTemperatureC(),
+            ];
+            $targetDispatched = true;
+
+            if (!\in_array($status, [MachineStatus::Heating, MachineStatus::Extruding, MachineStatus::Paused], true)) {
+                $plan[] = ['command' => MachineCommandType::Start, 'value' => null];
             }
+        }
+
+        // A target on its own is ALWAYS sent (the Mega stores it and does not
+        // heat until an explicit start), and it never implies `start`.
+        if (\array_key_exists('targetTemperatureC', $payload)
+            && !$targetDispatched
+            && null !== $machine->getTargetTemperatureC()
+        ) {
+            $plan[] = [
+                'command' => MachineCommandType::SetTargetTemperature,
+                'value' => (float) $machine->getTargetTemperatureC(),
+            ];
+        }
+
+        if (false === ($payload['heaterOn'] ?? null) && $this->motorStoppable($status)) {
+            // Heater OFF = stop (heating and motor off, COOLING).
+            $plan[] = ['command' => MachineCommandType::Stop, 'value' => null];
         }
 
         return $plan;

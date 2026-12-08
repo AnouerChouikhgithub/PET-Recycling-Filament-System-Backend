@@ -8,6 +8,7 @@ use App\Api\Exception\ValidationException;
 use App\Entity\Machine;
 use App\Entity\MachineStatus;
 use App\Entity\MachineTelemetry;
+use App\Service\Agent\FaultCodeTable;
 use App\Service\Machine\MachineConnectivityService;
 use Doctrine\ORM\EntityManagerInterface;
 use Psr\Log\LoggerInterface;
@@ -46,6 +47,10 @@ final class TelemetryProcessor
     private const MOTOR_SPEED_MIN = 0;
     private const MOTOR_SPEED_MAX = 100;
 
+    /** Mega FaultCode 0-6 (safety.h). 0 is a report; NULL is not reported. */
+    private const FAULT_CODE_MIN = 0;
+    private const FAULT_CODE_MAX = 6;
+
     /** How far in the future a device-reported recordedAt may be (clock skew). */
     private const RECORDED_AT_FUTURE_TOLERANCE = 'PT5M';
 
@@ -67,6 +72,17 @@ final class TelemetryProcessor
     }
 
     /**
+     * Machines whose current run of invalid thermistor readings was already
+     * logged. A faulted probe produces this notice on EVERY sample (one per
+     * 2 s on the bench), which floods the log and hides everything else: the
+     * first sample of an episode is logged, the repeats are not. A plausible
+     * reading ends the episode, so a new fault is logged again later.
+     *
+     * @var array<string, true>
+     */
+    private array $sensorFaultLogged = [];
+
+    /**
      * Validate + persist one sample and refresh the machine's liveness state.
      *
      * @param array<string,mixed> $payload  raw fields (any subset of the
@@ -78,7 +94,7 @@ final class TelemetryProcessor
      */
     public function process(Machine $machine, array $payload, bool $markSeen = true): MachineTelemetry
     {
-        $payload = $this->normalizeSensorFault($payload);
+        $payload = $this->normalizeSensorFault($machine, $payload);
 
         $status = null;
         if (\array_key_exists('status', $payload)) {
@@ -147,6 +163,10 @@ final class TelemetryProcessor
             'motorSpeed' => $t->getMotorSpeed(),
             'fanState' => $t->getFanState(),
             'fanSpeed' => $t->getFanSpeed(),
+            'fanSpeedA' => $t->getFanSpeedA(),
+            'fanSpeedB' => $t->getFanSpeedB(),
+            'faultCode' => $t->getFaultCode(),
+            'fault' => FaultCodeTable::describe($t->getFaultCode()),
             'filamentSpeed' => $t->getFilamentSpeed(),
             'filamentDiameter' => $t->getFilamentDiameter(),
             'energyConsumption' => $t->getEnergyConsumption(),
@@ -171,7 +191,7 @@ final class TelemetryProcessor
      *
      * @return array<string,mixed>
      */
-    private function normalizeSensorFault(array $payload): array
+    private function normalizeSensorFault(Machine $machine, array $payload): array
     {
         if (!\array_key_exists('temperature', $payload) || null === $payload['temperature']) {
             return $payload;
@@ -184,6 +204,10 @@ final class TelemetryProcessor
         // Below TEMPERATURE_MIN by far more than any real ambient: the
         // firmware sentinel, never a plausible reading.
         if ((float) $payload['temperature'] > self::TEMPERATURE_MIN - 50.0) {
+            // A plausible reading means the probe recovered: the next fault
+            // is a NEW episode and is logged again.
+            unset($this->sensorFaultLogged[$machine->getId()->toRfc4122()]);
+
             return $payload;
         }
 
@@ -193,9 +217,15 @@ final class TelemetryProcessor
         $extra['sensorFault'] = true;
         $payload['extra'] = $extra;
 
-        $this->logger->notice('Invalid thermistor reading reported — stored as unknown with a sensor fault.', [
-            'reportedTemperature' => $reported,
-        ]);
+        // One notice per fault episode, not one per sample (log noise).
+        $key = $machine->getId()->toRfc4122();
+        if (!isset($this->sensorFaultLogged[$key])) {
+            $this->sensorFaultLogged[$key] = true;
+            $this->logger->notice('Invalid thermistor reading reported — stored as unknown with a sensor fault (first of this episode).', [
+                'machine' => $machine->getIdentifier(),
+                'reportedTemperature' => $reported,
+            ]);
+        }
 
         return $payload;
     }
@@ -210,7 +240,7 @@ final class TelemetryProcessor
     {
         $known = [
             'temperature', 'targetTemperature', 'heaterState', 'motorState',
-            'motorSpeed', 'fanState', 'fanSpeed', 'filamentSpeed', 'filamentDiameter',
+            'motorSpeed', 'fanState', 'fanSpeed', 'fanSpeedA', 'fanSpeedB', 'faultCode', 'filamentSpeed', 'filamentDiameter',
             'energyConsumption', 'recordedAt', 'extra',
         ];
         $unknown = array_diff(array_keys($payload), $known);
@@ -249,13 +279,44 @@ final class TelemetryProcessor
             $telemetry->setMotorSpeed($payload['motorSpeed']);
         }
 
-        if (\array_key_exists('fanSpeed', $payload) && null !== $payload['fanSpeed']) {
-            // Reject out-of-range values instead of clamping: a firmware that
-            // reports 120 % is broken and must be visible, not hidden.
-            if (!\is_int($payload['fanSpeed']) || $payload['fanSpeed'] < 0 || $payload['fanSpeed'] > 100) {
-                throw $this->typeViolation('fanSpeed', 'integer 0-100');
+        // fanSpeed is the linked duty, fanSpeedA/B the per-fan duty (v2). All
+        // three reject out-of-range values instead of clamping: a firmware
+        // that reports 120 % is broken and must be visible, not hidden.
+        foreach (['fanSpeed', 'fanSpeedA', 'fanSpeedB'] as $fanField) {
+            if (!\array_key_exists($fanField, $payload) || null === $payload[$fanField]) {
+                continue;
             }
-            $telemetry->setFanSpeed($payload['fanSpeed']);
+            if (!\is_int($payload[$fanField]) || $payload[$fanField] < 0 || $payload[$fanField] > 100) {
+                throw $this->typeViolation($fanField, 'integer 0-100');
+            }
+            $telemetry->{'set'.ucfirst($fanField)}($payload[$fanField]);
+        }
+
+        // Shared contract: fanSpeed stays the one fan channel and equals
+        // max(A, B). Nothing is invented — the max is taken over the values
+        // that WERE reported, and a missing A or B stays NULL.
+        $fanA = $telemetry->getFanSpeedA();
+        $fanB = $telemetry->getFanSpeedB();
+        if (null !== $fanA || null !== $fanB) {
+            $highest = (int) max($fanA ?? $fanB, $fanB ?? $fanA);
+            $reported = $telemetry->getFanSpeed();
+            if (null !== $reported && $reported !== $highest) {
+                $this->logger->notice('Device fanSpeed disagrees with fanSpeedA/B; the per-fan values win (fanSpeed = max(A, B)).', [
+                    'fanSpeed' => $reported,
+                    'fanSpeedA' => $fanA,
+                    'fanSpeedB' => $fanB,
+                ]);
+            }
+            $telemetry->setFanSpeed($highest);
+        }
+
+        if (\array_key_exists('faultCode', $payload) && null !== $payload['faultCode']) {
+            // A JSON string/float/bool is a type error, not a code: only the
+            // device's own integer is accepted. Range is checked in validate().
+            if (!\is_int($payload['faultCode'])) {
+                throw $this->typeViolation('faultCode', 'integer 0-6');
+            }
+            $telemetry->setFaultCode($payload['faultCode']);
         }
 
         if (\array_key_exists('extra', $payload) && null !== $payload['extra']) {
@@ -323,6 +384,15 @@ final class TelemetryProcessor
             );
         }
 
+        $faultCode = $telemetry->getFaultCode();
+        if (null !== $faultCode && ($faultCode < self::FAULT_CODE_MIN || $faultCode > self::FAULT_CODE_MAX)) {
+            $violations['faultCode'][] = sprintf(
+                'This value must be between %d and %d (Mega fault code).',
+                self::FAULT_CODE_MIN,
+                self::FAULT_CODE_MAX,
+            );
+        }
+
         // Reject completely empty samples — nothing to store, nothing to plot.
         $hasChannel = null !== $telemetry->getTemperature()
             || null !== $telemetry->getTargetTemperature()
@@ -330,6 +400,10 @@ final class TelemetryProcessor
             || null !== $telemetry->getMotorState()
             || null !== $telemetry->getMotorSpeed()
             || null !== $telemetry->getFanState()
+            || null !== $telemetry->getFanSpeed()
+            || null !== $telemetry->getFanSpeedA()
+            || null !== $telemetry->getFanSpeedB()
+            || null !== $telemetry->getFaultCode()
             || null !== $telemetry->getFilamentSpeed()
             || null !== $telemetry->getFilamentDiameter()
             || null !== $telemetry->getEnergyConsumption()

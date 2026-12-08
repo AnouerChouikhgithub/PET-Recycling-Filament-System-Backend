@@ -162,6 +162,61 @@ final class IotApiTest extends WebTestCase
         self::assertResponseStatusCodeSame(422);
     }
 
+    public function testFaultCodeIsStoredExposedAndMissingIsNotZero(): void
+    {
+        $machine = $this->createMachine('Fault Unit', 'fault-unit-'.bin2hex(random_bytes(4)));
+        $url = '/api/machines/'.$machine->getId()->toRfc4122().'/telemetry';
+        $device = ['HTTP_X_DEVICE_TOKEN' => $this->issueDeviceToken($machine), 'CONTENT_TYPE' => 'application/json'];
+
+        // The Mega reports code 4 (thermal runaway): stored, exposed, and named
+        // from the single server-side code-to-text table.
+        $this->client->request('POST', $url, [], [], $device, (string) json_encode([
+            'temperature' => 120.0,
+            'faultCode' => 4,
+            'status' => 'error',
+        ]));
+        self::assertResponseStatusCodeSame(201);
+        $data = $this->json()['data'];
+        self::assertSame(4, $data['faultCode']);
+        self::assertSame('Thermal runaway', $data['fault']['title']);
+        self::assertNotEmpty($data['fault']['safeUserActions'], 'the fault card has guidance to show');
+
+        // The history endpoint is a scalar projection, so it must carry the
+        // code (and the same names) too — not only the entity view.
+        $this->client->request('GET', '/api/machines/'.$machine->getId()->toRfc4122().'/telemetry?limit=1');
+        $row = $this->json()['data'][0];
+        self::assertSame(4, $row['faultCode']);
+        self::assertSame('Thermal runaway', $row['fault']['title']);
+
+        // No code on the frame = NOT REPORTED: null, never 0.
+        $this->client->request('POST', $url, [], [], $device, (string) json_encode(['temperature' => 121.0]));
+        self::assertResponseStatusCodeSame(201);
+        self::assertNull($this->json()['data']['faultCode']);
+        self::assertNull($this->json()['data']['fault']);
+
+        // An explicit 0 is the device's own "no fault" report and survives as 0.
+        $this->client->request('POST', $url, [], [], $device, (string) json_encode(['temperature' => 122.0, 'faultCode' => 0]));
+        self::assertResponseStatusCodeSame(201);
+        $zero = $this->json()['data'];
+        self::assertSame(0, $zero['faultCode']);
+        self::assertSame('No fault', $zero['fault']['title']);
+
+        // Out-of-range codes are rejected, never clamped.
+        foreach ([7, -1] as $bad) {
+            $this->client->request('POST', $url, [], [], $device, (string) json_encode(['faultCode' => $bad]));
+            self::assertResponseStatusCodeSame(422);
+            self::assertArrayHasKey('faultCode', $this->json()['error']['details']);
+        }
+
+        // Only the device's integer is a code: a string, float or bool is a
+        // type error (JSON 4.0 is not the integer 4).
+        foreach (['4', 4.5, true] as $wrongType) {
+            $this->client->request('POST', $url, [], [], $device, (string) json_encode(['faultCode' => $wrongType]));
+            self::assertResponseStatusCodeSame(422);
+            self::assertArrayHasKey('faultCode', $this->json()['error']['details']);
+        }
+    }
+
     public function testCommandRequiresKnownCommand(): void
     {
         $machine = $this->createMachine('Cmd Unit', 'cmd-unit-'.bin2hex(random_bytes(4)));

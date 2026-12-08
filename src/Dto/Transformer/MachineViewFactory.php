@@ -7,6 +7,7 @@ namespace App\Dto\Transformer;
 use App\Entity\Machine;
 use App\Entity\MachineSession;
 use App\Entity\MachineTelemetry;
+use App\Service\Agent\FaultCodeTable;
 use App\Service\Machine\MachineConnectivityService;
 
 /**
@@ -74,6 +75,10 @@ final class MachineViewFactory
             'motorSpeed' => $t->getMotorSpeed(),
             'fanState' => $t->getFanState(),
             'fanSpeed' => $t->getFanSpeed(),
+            'fanSpeedA' => $t->getFanSpeedA(),
+            'fanSpeedB' => $t->getFanSpeedB(),
+            'faultCode' => $t->getFaultCode(),
+            'fault' => FaultCodeTable::describe($t->getFaultCode()),
             'filamentSpeed' => $t->getFilamentSpeed(),
             'filamentDiameter' => $t->getFilamentDiameter(),
             'energyConsumption' => $t->getEnergyConsumption(),
@@ -101,6 +106,10 @@ final class MachineViewFactory
             'motorSpeed' => $row['motorSpeed'],
             'fanState' => $row['fanState'],
             'fanSpeed' => $row['fanSpeed'],
+            'fanSpeedA' => $row['fanSpeedA'],
+            'fanSpeedB' => $row['fanSpeedB'],
+            'faultCode' => $row['faultCode'],
+            'fault' => FaultCodeTable::describe(null !== $row['faultCode'] ? (int) $row['faultCode'] : null),
             'filamentSpeed' => $row['filamentSpeed'],
             'filamentDiameter' => $row['filamentDiameter'],
             'energyConsumption' => $row['energyConsumption'],
