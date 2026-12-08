@@ -134,6 +134,10 @@ final class ToolRegistryLockTest extends KernelTestCase
         $evil = $tool->execute(['faultCode' => "bad; rm -rf /"]);
         self::assertFalse($evil['data']['known'], 'charset violations are rejected before any matching');
 
+        $zero = $tool->execute(['faultCode' => '0']);
+        self::assertTrue($zero['data']['known'], 'code 0 is a real \"no fault\" report');
+        self::assertSame('No fault', $zero['data']['title']);
+
         $expected = [
             ['1', 'Sensor fault'],
             ['2', 'Hard over-temperature'],
@@ -146,6 +150,7 @@ final class ToolRegistryLockTest extends KernelTestCase
             $result = $tool->execute(['faultCode' => $code]);
             self::assertTrue($result['data']['known'], 'firmware code '.$code.' is known');
             self::assertSame($title, $result['data']['title']);
+            self::assertNotEmpty($result['data']['safeUserActions'], 'code '.$code.' says what to do');
         }
     }
 

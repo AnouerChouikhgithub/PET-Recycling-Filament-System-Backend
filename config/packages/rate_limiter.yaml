@@ -1,6 +1,7 @@
 # Brute-force / abuse protection for the public auth surface.
 #
-#   - login:    5 attempts / 5 min / IP   → too many = HTTP 429 (x6)
+#   - login:    5 attempts / 5 min / IP in production
+#               unlimited in dev and test (policy switched to no_limit below)
 #   - register: 3 accounts  / 10 min / IP → stops mass account creation
 #   - refresh:  30 requests / 5 min / IP → bounds the public rotation
 #               endpoint; a normal client refreshes once per access-token
@@ -27,3 +28,13 @@ framework:
             policy: 'sliding_window'
             limit: 120
             interval: '1 minute'
+
+# Local development: unlimited sign-in attempts. The limiter service still
+# exists (the subscriber always asks it), but NoLimiter never rejects, so a
+# mistyped password can be retried as often as needed. Production keeps the
+# sliding window above.
+when@dev:
+    framework:
+        rate_limiter:
+            auth_login:
+                policy: 'no_limit'

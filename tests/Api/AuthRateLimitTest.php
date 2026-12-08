@@ -14,33 +14,25 @@ use Symfony\Component\RateLimiter\RateLimiterFactory;
 use Symfony\Component\RateLimiter\Storage\InMemoryStorage;
 
 /**
- * The 429 path of the auth rate limiter — proven deterministically.
+ * The auth rate limiter's surfaces — proven deterministically.
  *
- * dev/prod keep the strict limits (login 5 / 5 min, register 3 / 10 min, see
- * config/packages/rate_limiter.yaml); the test env relaxes them to 1000 so
- * the functional suite is not noise. Here the subscriber is exercised with a
- * real RateLimiterFactory limited to ONE request per window: the first
- * consume passes, the second must bounce with the envelope's 429 + the
+ * Production bounds login (5 / 5 min / IP, config/packages/rate_limiter.yaml);
+ * dev and test switch that limiter to the no_limit policy so local sign-in is
+ * unlimited. Register (3 / 10 min) and refresh (30 / 5 min) stay limited in
+ * every environment. Here the subscriber is exercised with real
+ * RateLimiterFactory instances: a limiter set to ONE request per window lets
+ * the first consume pass and bounces the second with the envelope's 429 + the
  * Retry-After header.
  */
 final class AuthRateLimitTest extends TestCase
 {
-    public function testSecondLoginAttemptGets429WithRetryAfter(): void
+    public function testLoginIsBoundedByTheProductionPolicy(): void
     {
-        $loginLimiter = new RateLimiterFactory([
-            'id' => 'auth_login_test',
-            'policy' => 'fixed_window',
-            'limit' => 1,
-            'interval' => '10 minutes',
-        ], new InMemoryStorage());
-        $registerLimiter = new RateLimiterFactory([
-            'id' => 'auth_register_test',
-            'policy' => 'fixed_window',
-            'limit' => 1000,
-            'interval' => '10 minutes',
-        ], new InMemoryStorage());
-
-        $subscriber = new AuthRateLimitSubscriber($loginLimiter, $registerLimiter, $this->limiter('auth_refresh_login', 1000));
+        $subscriber = new AuthRateLimitSubscriber(
+            $this->limiter('auth_login_bounded', 1),
+            $this->limiter('auth_register_bounded', 1000),
+            $this->limiter('auth_refresh_bounded', 1000),
+        );
 
         $request = Request::create('/api/auth/login', 'POST', [], [], [], ['REMOTE_ADDR' => '203.0.113.7']);
 
@@ -48,29 +40,39 @@ final class AuthRateLimitTest extends TestCase
         self::assertNull($first, 'first attempt must pass through to the firewalls');
 
         $response = $this->runSubscriber($subscriber, $request);
-        self::assertNotNull($response, 'second attempt must be blocked');
+        self::assertNotNull($response, 'second attempt must be blocked once the window is spent');
         self::assertSame(429, $response->getStatusCode());
         self::assertSame('TOO_MANY_REQUESTS', json_decode((string) $response->getContent(), true)['error']['code']);
         self::assertNotEmpty($response->headers->get('Retry-After'), '429 must carry Retry-After');
         self::assertGreaterThan(0, (int) $response->headers->get('Retry-After'));
     }
 
+    public function testNoLimitPolicyAllowsUnlimitedLogin(): void
+    {
+        // Exactly what dev/test configure for limiter.auth_login.
+        $subscriber = new AuthRateLimitSubscriber(
+            $this->noLimitLimiter('auth_login_unlimited'),
+            $this->limiter('auth_register_unlimited', 1000),
+            $this->limiter('auth_refresh_unlimited', 1000),
+        );
+
+        $request = Request::create('/api/auth/login', 'POST', [], [], [], ['REMOTE_ADDR' => '203.0.113.8']);
+
+        for ($attempt = 1; $attempt <= 50; $attempt++) {
+            self::assertNull(
+                $this->runSubscriber($subscriber, $request),
+                "login attempt {$attempt} must pass through — dev/test sign-in is unlimited",
+            );
+        }
+    }
+
     public function testRegisterSurfaceIsRateLimitedSeparately(): void
     {
-        $loginLimiter = new RateLimiterFactory([
-            'id' => 'auth_login_sep',
-            'policy' => 'fixed_window',
-            'limit' => 1000,
-            'interval' => '10 minutes',
-        ], new InMemoryStorage());
-        $registerLimiter = new RateLimiterFactory([
-            'id' => 'auth_register_sep',
-            'policy' => 'fixed_window',
-            'limit' => 1,
-            'interval' => '10 minutes',
-        ], new InMemoryStorage());
-
-        $subscriber = new AuthRateLimitSubscriber($loginLimiter, $registerLimiter, $this->limiter('auth_refresh_register', 1000));
+        $subscriber = new AuthRateLimitSubscriber(
+            $this->limiter('auth_login_sep', 1000),
+            $this->limiter('auth_register_sep', 1),
+            $this->limiter('auth_refresh_register', 1000),
+        );
 
         $register = Request::create('/api/auth/register', 'POST', [], [], [], ['REMOTE_ADDR' => '203.0.113.9']);
         $this->runSubscriber($subscriber, $register);
@@ -81,20 +83,11 @@ final class AuthRateLimitTest extends TestCase
 
     public function testOtherRoutesAreNeverLimited(): void
     {
-        $loginLimiter = new RateLimiterFactory([
-            'id' => 'auth_login_other',
-            'policy' => 'fixed_window',
-            'limit' => 0,
-            'interval' => '10 minutes',
-        ], new InMemoryStorage());
-        $registerLimiter = new RateLimiterFactory([
-            'id' => 'auth_register_other',
-            'policy' => 'fixed_window',
-            'limit' => 0,
-            'interval' => '10 minutes',
-        ], new InMemoryStorage());
-
-        $subscriber = new AuthRateLimitSubscriber($loginLimiter, $registerLimiter, $this->limiter('auth_refresh_other', 1000));
+        $subscriber = new AuthRateLimitSubscriber(
+            $this->limiter('auth_login_other', 0),
+            $this->limiter('auth_register_other', 0),
+            $this->limiter('auth_refresh_other', 1000),
+        );
 
         foreach (['/api/machines', '/api/auth/me', '/api/machines/x/telemetry'] as $path) {
             self::assertNull(
@@ -135,6 +128,14 @@ final class AuthRateLimitTest extends TestCase
             'policy' => 'fixed_window',
             'limit' => $limit,
             'interval' => '10 minutes',
+        ], new InMemoryStorage());
+    }
+
+    private function noLimitLimiter(string $id): RateLimiterFactory
+    {
+        return new RateLimiterFactory([
+            'id' => $id,
+            'policy' => 'no_limit',
         ], new InMemoryStorage());
     }
 
