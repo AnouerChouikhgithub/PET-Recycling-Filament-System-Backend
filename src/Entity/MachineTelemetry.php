@@ -61,6 +61,24 @@ class MachineTelemetry
     #[ORM\Column(type: Types::SMALLINT, nullable: true, options: ['comment' => '% (0-100, applied)'])]
     private ?int $fanSpeed = null;
 
+    /**
+     * Mega FaultCode 0-6 (safety.h). NULL means the device did not report a
+     * code: "not reported" is never stored or exposed as 0.
+     */
+    #[ORM\Column(type: Types::SMALLINT, nullable: true, options: ['comment' => 'Mega FaultCode 0-6 (NULL = not reported)'])]
+    private ?int $faultCode = null;
+
+    /**
+     * Applied duty of fan A / fan B (percent 0-100). NULL means the device did
+     * not report that channel: "not reported" is never stored as 0. fanSpeed
+     * stays the linked value and is kept equal to max(A, B).
+     */
+    #[ORM\Column(name: 'fan_speed_a', type: Types::SMALLINT, nullable: true, options: ['comment' => '% (0-100, applied, fan A)'])]
+    private ?int $fanSpeedA = null;
+
+    #[ORM\Column(name: 'fan_speed_b', type: Types::SMALLINT, nullable: true, options: ['comment' => '% (0-100, applied, fan B)'])]
+    private ?int $fanSpeedB = null;
+
     #[ORM\Column(type: Types::FLOAT, nullable: true, options: ['comment' => 'mm/s'])]
     private ?float $filamentSpeed = null;
 
@@ -193,6 +211,42 @@ class MachineTelemetry
     public function setFanSpeed(?int $fanSpeed): static
     {
         $this->fanSpeed = $fanSpeed;
+
+        return $this;
+    }
+
+    public function getFaultCode(): ?int
+    {
+        return $this->faultCode;
+    }
+
+    public function setFaultCode(?int $faultCode): static
+    {
+        $this->faultCode = $faultCode;
+
+        return $this;
+    }
+
+    public function getFanSpeedA(): ?int
+    {
+        return $this->fanSpeedA;
+    }
+
+    public function setFanSpeedA(?int $percent): static
+    {
+        $this->fanSpeedA = $percent;
+
+        return $this;
+    }
+
+    public function getFanSpeedB(): ?int
+    {
+        return $this->fanSpeedB;
+    }
+
+    public function setFanSpeedB(?int $percent): static
+    {
+        $this->fanSpeedB = $percent;
 
         return $this;
     }

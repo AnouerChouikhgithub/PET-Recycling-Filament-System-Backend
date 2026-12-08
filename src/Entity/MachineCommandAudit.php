@@ -55,6 +55,14 @@ class MachineCommandAudit
     #[ORM\Column(length: 16, nullable: true)]
     private ?string $ackStatus = null;
 
+    /**
+     * The device's own reason code from the ack, stored as the device sent it
+     * (NULL = none reported). Plain-language text lives in
+     * App\Service\IoT\AckReason — a sentence is computed, never stored.
+     */
+    #[ORM\Column(type: Types::SMALLINT, nullable: true, options: ['comment' => 'Device ack reason code (NULL = not reported)'])]
+    private ?int $ackReason = null;
+
     public function __construct(Machine $machine, ?User $user, MachineCommandType $command, ?float $value)
     {
         $this->id = Uuid::v7();
@@ -117,6 +125,11 @@ class MachineCommandAudit
         return $this->ackStatus;
     }
 
+    public function getAckReason(): ?int
+    {
+        return $this->ackReason;
+    }
+
     public function isAcknowledged(): bool
     {
         return null !== $this->acknowledgedAt;
@@ -126,7 +139,7 @@ class MachineCommandAudit
      * First real acknowledgement wins. A duplicate/replayed event must not
      * rewrite the terminal state.
      */
-    public function acknowledge(string $status): void
+    public function acknowledge(string $status, ?int $reason = null): void
     {
         if (null !== $this->acknowledgedAt) {
             return;
@@ -134,5 +147,6 @@ class MachineCommandAudit
 
         $this->acknowledgedAt = new \DateTimeImmutable();
         $this->ackStatus = $status;
+        $this->ackReason = $reason;
     }
 }

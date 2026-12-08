@@ -10,6 +10,7 @@ use App\Entity\MachineCommandAudit;
 use App\Entity\MachineStatus;
 use App\Repository\MachineCommandAuditRepository;
 use App\Repository\MachineTelemetryRepository;
+use App\Service\IoT\AckReason;
 use Doctrine\ORM\EntityManagerInterface;
 
 /**
@@ -38,9 +39,6 @@ final class MachineControlService
     public const TARGET_MIN_C = 20;
     public const TARGET_MAX_C = 260;
 
-    /** PET setpoint used when the heater is switched on with no target set. */
-    public const DEFAULT_TARGET_C = 245;
-
     /** Fan duty is the same 0–100 % scale the firmware uses for setFan. */
     public const FAN_MIN_PERCENT = 0;
     public const FAN_MAX_PERCENT = 100;
@@ -66,8 +64,11 @@ final class MachineControlService
         'fanOn',
         'motorOn',
         'heaterOn',
+        'fanLinked',
         'targetTemperatureC',
         'fanPercent',
+        'fanAPercent',
+        'fanBPercent',
         'motorSpeed',
         'motorSteps',
     ];
@@ -82,8 +83,9 @@ final class MachineControlService
 
     /**
      * @return array{
-     *     fanOn: bool, motorOn: bool, heaterOn: bool,
+     *     fanOn: bool, motorOn: bool, heaterOn: bool, fanLinked: bool,
      *     targetTemperatureC: int|null, fanPercent: int|null,
+     *     fanAPercent: int|null, fanBPercent: int|null,
      *     motorSpeed: int|null, motorSteps: int|null, updatedAt: string|null,
      *     applied: array<string, mixed>,
      *     acks: array<string, array<string, mixed>>,
@@ -98,14 +100,21 @@ final class MachineControlService
             'fanOn' => $machine->isFanEnabled(),
             'motorOn' => $machine->isMotorEnabled(),
             'heaterOn' => $machine->isHeaterEnabled(),
+            'fanLinked' => $machine->isFanLinked(),
             'targetTemperatureC' => $machine->getTargetTemperatureC(),
             'fanPercent' => $machine->getFanPercent(),
+            'fanAPercent' => $machine->getFanAPercent(),
+            'fanBPercent' => $machine->getFanBPercent(),
             'motorSpeed' => $machine->getMotorSpeed(),
             'motorSteps' => $machine->getMotorSteps(),
             'updatedAt' => $machine->getControlsUpdatedAt()?->format(\DateTimeInterface::ATOM),
             'applied' => [
                 'machineStatus' => $machine->getStatus()->value,
+                // fanSpeed is the linked value (max of A and B); the per-fan
+                // channels are separate and stay null when not reported.
                 'fanPercent' => $latest?->getFanSpeed(),
+                'fanAPercent' => $latest?->getFanSpeedA(),
+                'fanBPercent' => $latest?->getFanSpeedB(),
                 'motorPercent' => $latest?->getMotorSpeed(),
                 'temperatureC' => $latest?->getTemperature(),
                 'targetTemperatureC' => $latest?->getTargetTemperature(),
@@ -131,7 +140,7 @@ final class MachineControlService
     {
         if ([] === $payload) {
             throw new ValidationException('The provided data is invalid.', [
-                'controls' => ['Provide at least one of: fanOn, motorOn, heaterOn, targetTemperatureC, fanPercent, motorSpeed, motorSteps.'],
+                'controls' => ['Provide at least one of: fanOn, motorOn, heaterOn, fanLinked, targetTemperatureC, fanPercent, fanAPercent, fanBPercent, motorSpeed, motorSteps.'],
             ]);
         }
 
@@ -142,7 +151,7 @@ final class MachineControlService
             ]);
         }
 
-        foreach (['fanOn', 'motorOn', 'heaterOn'] as $field) {
+        foreach (['fanOn', 'motorOn', 'heaterOn', 'fanLinked'] as $field) {
             if (\array_key_exists($field, $payload) && !\is_bool($payload[$field])) {
                 throw new ValidationException('The provided data is invalid.', [
                     $field => ['Must be true or false.'],
@@ -156,6 +165,31 @@ final class MachineControlService
         $fanPercent = \array_key_exists('fanPercent', $payload)
             ? $this->parseInteger('fanPercent', $payload['fanPercent'], self::FAN_MIN_PERCENT, self::FAN_MAX_PERCENT, '%')
             : null;
+        $fanAPercent = \array_key_exists('fanAPercent', $payload)
+            ? $this->parseInteger('fanAPercent', $payload['fanAPercent'], self::FAN_MIN_PERCENT, self::FAN_MAX_PERCENT, '%')
+            : null;
+        $fanBPercent = \array_key_exists('fanBPercent', $payload)
+            ? $this->parseInteger('fanBPercent', $payload['fanBPercent'], self::FAN_MIN_PERCENT, self::FAN_MAX_PERCENT, '%')
+            : null;
+
+        /*
+         * Contract: heaterOn true = start, and it is REFUSED with a clear error
+         * when no target has been saved. Starting a heater with no setpoint
+         * would either heat to the firmware's default or not heat at all —
+         * neither is what the operator asked for. Checked before anything is
+         * written, so a refused request changes nothing.
+         */
+        if (true === ($payload['heaterOn'] ?? null)) {
+            $effectiveTarget = \array_key_exists('targetTemperatureC', $payload)
+                ? $target
+                : $machine->getTargetTemperatureC();
+
+            if (null === $effectiveTarget) {
+                throw new ValidationException('Heater not started.', [
+                    'heaterOn' => ['Save and apply a target temperature first: the heater will not start without a setpoint.'],
+                ]);
+            }
+        }
         $motorSpeed = \array_key_exists('motorSpeed', $payload)
             ? $this->parseInteger('motorSpeed', $payload['motorSpeed'], self::MOTOR_SPEED_MIN_PERCENT, self::MOTOR_SPEED_MAX_PERCENT, '%')
             : null;
@@ -172,11 +206,20 @@ final class MachineControlService
         if (\array_key_exists('heaterOn', $payload)) {
             $machine->setHeaterEnabled($payload['heaterOn']);
         }
+        if (\array_key_exists('fanLinked', $payload)) {
+            $machine->setFanLinked($payload['fanLinked']);
+        }
         if (\array_key_exists('targetTemperatureC', $payload)) {
             $machine->setTargetTemperatureC($target);
         }
         if (\array_key_exists('fanPercent', $payload)) {
             $machine->setFanPercent($fanPercent);
+        }
+        if (\array_key_exists('fanAPercent', $payload)) {
+            $machine->setFanAPercent($fanAPercent);
+        }
+        if (\array_key_exists('fanBPercent', $payload)) {
+            $machine->setFanBPercent($fanBPercent);
         }
         if (\array_key_exists('motorSpeed', $payload)) {
             $machine->setMotorSpeed($motorSpeed);
@@ -187,11 +230,17 @@ final class MachineControlService
 
         // Switching something on with no value anywhere would leave the
         // operator with an "on" that does nothing — use the documented default.
-        if ($machine->isHeaterEnabled() && null === $machine->getTargetTemperatureC()) {
-            $machine->setTargetTemperatureC(self::DEFAULT_TARGET_C);
-        }
-        if ($machine->isFanEnabled() && null === $machine->getFanPercent()) {
+        if ($machine->isFanEnabled() && $machine->isFanLinked() && null === $machine->getFanPercent()) {
             $machine->setFanPercent(self::DEFAULT_FAN_PERCENT);
+        }
+        if ($machine->isFanEnabled() && !$machine->isFanLinked()) {
+            // Unlinked: each fan has its own saved duty and its own command.
+            if (null === $machine->getFanAPercent()) {
+                $machine->setFanAPercent(self::DEFAULT_FAN_PERCENT);
+            }
+            if (null === $machine->getFanBPercent()) {
+                $machine->setFanBPercent(self::DEFAULT_FAN_PERCENT);
+            }
         }
         if ($machine->isMotorEnabled() && null === $machine->getMotorSpeed()) {
             $machine->setMotorSpeed(self::DEFAULT_MOTOR_SPEED);
@@ -225,14 +274,13 @@ final class MachineControlService
     /**
      * Latest ACKED/PENDING command per type, newest first, bounded.
      *
-     * @return array<string, array{command: string, value: float|null, state: string, sentAt: string, acknowledgedAt: string|null}>
+     * @return array<string, array{command: string, value: float|null, state: string, reason: int|null, reasonText: string|null, sentAt: string, acknowledgedAt: string|null}>
      */
     private function acks(Machine $machine): array
     {
         $acks = [];
 
         foreach ($this->audits->findRecentForMachine($machine) as $audit) {
-            \assert($audit instanceof MachineCommandAudit);
             $name = $audit->getCommand()->value;
 
             if (\array_key_exists($name, $acks)) {
@@ -243,6 +291,10 @@ final class MachineControlService
                 'command' => $name,
                 'value' => $audit->getValue(),
                 'state' => $audit->isAcknowledged() ? ($audit->getAckStatus() ?? 'pending') : 'pending',
+                // The device's own reason code, plus the one plain sentence that
+                // explains it. NULL means the device did not report a reason.
+                'reason' => $audit->getAckReason(),
+                'reasonText' => AckReason::describe($audit->getAckReason()),
                 'sentAt' => $audit->getCreatedAt()->format(\DateTimeInterface::ATOM),
                 'acknowledgedAt' => $audit->getAcknowledgedAt()?->format(\DateTimeInterface::ATOM),
             ];
