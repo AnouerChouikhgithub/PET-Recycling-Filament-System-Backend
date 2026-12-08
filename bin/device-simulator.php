@@ -39,12 +39,15 @@ declare(strict_types=1);
  *   --interval=<sec>    telemetry period, default 2
  *   --count=<n>         stop after n telemetry samples (0 = until Ctrl+C)
  *
- * COMMAND ACK REASON CODES (this simulator's documented set)
+ * COMMAND ACK REASON CODES (shared contract, same numbers the Mega must send)
  *   0 accepted
- *   1 expired      — expiresAt already passed when the command arrived
- *   2 unsupported  — command the hardware cannot execute (e.g. setFan)
- *   3 out of range — value outside the command's documented range
- *   4 zero speed   — setMotorSpeed 0 is rejected by the firmware (use stop/pause)
+ *   1 unsupported   — command the machine cannot execute
+ *   2 invalid state — the machine is in the wrong state for this command
+ *   3 invalid value — value outside the command's documented range
+ *                     (includes setMotorSpeed 0: use stop/pause)
+ *   7 expired       — expiresAt already passed when the command arrived
+ *   8 timeout       — the gateway gave up waiting for the machine
+ *   9 unhealthy     — the machine reports itself as unhealthy
  */
 
 use PhpMqtt\Client\ConnectionSettings;
@@ -53,10 +56,12 @@ use PhpMqtt\Client\MqttClient;
 require dirname(__DIR__).'/vendor/autoload.php';
 
 const SIM_ACK_ACCEPTED = 0;
-const SIM_ACK_EXPIRED = 1;
-const SIM_ACK_UNSUPPORTED = 2;
-const SIM_ACK_OUT_OF_RANGE = 3;
-const SIM_ACK_ZERO_SPEED = 4;
+const SIM_ACK_UNSUPPORTED = 1;
+const SIM_ACK_INVALID_STATE = 2;
+const SIM_ACK_INVALID_VALUE = 3;
+const SIM_ACK_EXPIRED = 7;
+const SIM_ACK_TIMEOUT = 8;
+const SIM_ACK_UNHEALTHY = 9;
 
 const SIM_TEMPERATURE_MIN = 20.0;
 const SIM_TEMPERATURE_MAX = 260.0;
@@ -130,7 +135,7 @@ function simEvaluateCommand(array $command, ?float &$targetTemperature, ?int &$m
                 return ['accepted' => false, 'reason' => SIM_ACK_EXPIRED, 'message' => 'command expired before it was handled'];
             }
         } catch (Exception) {
-            return ['accepted' => false, 'reason' => SIM_ACK_OUT_OF_RANGE, 'message' => 'unparseable expiresAt'];
+            return ['accepted' => false, 'reason' => SIM_ACK_INVALID_VALUE, 'message' => 'unparseable expiresAt'];
         }
     }
 
@@ -143,14 +148,14 @@ function simEvaluateCommand(array $command, ?float &$targetTemperature, ?int &$m
 
     $value = $command['value'] ?? null;
     if (!is_int($value) && !is_float($value)) {
-        return ['accepted' => false, 'reason' => SIM_ACK_OUT_OF_RANGE, 'message' => sprintf('%s requires a numeric value', $type)];
+        return ['accepted' => false, 'reason' => SIM_ACK_INVALID_VALUE, 'message' => sprintf('%s requires a numeric value', $type)];
     }
     $value = (float) $value;
 
     switch ($type) {
         case 'setTargetTemperature':
             if ($value < SIM_TEMPERATURE_MIN || $value > SIM_TEMPERATURE_MAX) {
-                return ['accepted' => false, 'reason' => SIM_ACK_OUT_OF_RANGE, 'message' => 'target temperature must be 20-260 C'];
+                return ['accepted' => false, 'reason' => SIM_ACK_INVALID_VALUE, 'message' => 'target temperature must be 20-260 C'];
             }
             $targetTemperature = $value;
             $status = 'heating';
@@ -160,10 +165,10 @@ function simEvaluateCommand(array $command, ?float &$targetTemperature, ?int &$m
         case 'setMotorSpeed':
             // 100 % = 2500 steps/s. The firmware rejects 0 %; stop/pause exist for that.
             if ($value < 1.0) {
-                return ['accepted' => false, 'reason' => SIM_ACK_ZERO_SPEED, 'message' => '0 % is rejected by the firmware; use stop or pause'];
+                return ['accepted' => false, 'reason' => SIM_ACK_INVALID_VALUE, 'message' => '0 % is rejected by the firmware; use stop or pause'];
             }
             if ($value > 100.0) {
-                return ['accepted' => false, 'reason' => SIM_ACK_OUT_OF_RANGE, 'message' => 'motor speed must be 0-100 percent'];
+                return ['accepted' => false, 'reason' => SIM_ACK_INVALID_VALUE, 'message' => 'motor speed must be 0-100 percent'];
             }
             $motorSpeed = (int) round($value);
             $motorState = true;

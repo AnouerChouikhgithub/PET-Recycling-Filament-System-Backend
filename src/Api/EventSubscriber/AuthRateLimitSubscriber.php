@@ -16,7 +16,9 @@ use Symfony\Component\RateLimiter\RateLimiterFactory;
  * REQUEST (before the firewalls authenticate) so it covers json_login and the
  * refresh firewall too — neither of which runs a controller.
  *
- *   login    → 5 attempts / 5 min / IP   (limiter.auth_login)
+ *   login    → 5 attempts / 5 min / IP in production
+ *              (the dev/test config switches this limiter to the no_limit
+ *              policy, so local sign-in attempts are unlimited)
  *   register → 3 accounts / 10 min / IP  (limiter.auth_register)
  *   refresh  → 30 requests / 5 min / IP  (limiter.auth_refresh)
  *

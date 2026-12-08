@@ -79,6 +79,10 @@ final class MachineCommandGuard
             case MachineCommandType::SetTargetTemperature:
             case MachineCommandType::SetMotorSpeed:
             case MachineCommandType::SetFan:
+            // v2: the per-fan commands obey EXACTLY the same fan range as
+            // setFan. No new limit and no new exception path is added.
+            case MachineCommandType::SetFanA:
+            case MachineCommandType::SetFanB:
                 $value = $payload['value'] ?? null;
                 if (null === $value) {
                     throw new ValidationException('Command rejected.', [
@@ -102,7 +106,9 @@ final class MachineCommandGuard
         $range = match ($type) {
             MachineCommandType::SetTargetTemperature => ['min' => 0.0, 'max' => $this->heaterMaxC, 'unit' => '°C'],
             MachineCommandType::SetMotorSpeed => ['min' => 0.0, 'max' => $this->motorMax, 'unit' => '%'],
-            MachineCommandType::SetFan => ['min' => 0.0, 'max' => $this->fanMax, 'unit' => '%'],
+            MachineCommandType::SetFan,
+            MachineCommandType::SetFanA,
+            MachineCommandType::SetFanB => ['min' => 0.0, 'max' => $this->fanMax, 'unit' => '%'],
             default => null,
         };
 

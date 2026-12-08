@@ -89,8 +89,22 @@ class Machine
     #[ORM\Column(type: Types::SMALLINT, nullable: true, options: ['comment' => 'Desired heater target (deg C), NULL = none set'])]
     private ?int $targetTemperatureC = null;
 
-    #[ORM\Column(type: Types::SMALLINT, nullable: true, options: ['comment' => 'Desired cooling fan duty (percent, 0-100)'])]
+    #[ORM\Column(type: Types::SMALLINT, nullable: true, options: ['comment' => 'Desired cooling fan duty (percent, 0-100). Linked fans: this one duty drives both.'])]
     private ?int $fanPercent = null;
+
+    /**
+     * Fan linkage (v2 contract): true = one duty drives both fans and the
+     * backend dispatches `setFan`; false = fan A and fan B are saved and
+     * dispatched separately (`setFanA` / `setFanB`).
+     */
+    #[ORM\Column(name: 'fan_linked', type: Types::BOOLEAN, options: ['default' => true, 'comment' => 'True = one duty drives both fans (setFan)'])]
+    private bool $fanLinked = true;
+
+    #[ORM\Column(name: 'fan_a_percent', type: Types::SMALLINT, nullable: true, options: ['comment' => 'Desired fan A duty (percent, 0-100); used when fan_linked is false'])]
+    private ?int $fanAPercent = null;
+
+    #[ORM\Column(name: 'fan_b_percent', type: Types::SMALLINT, nullable: true, options: ['comment' => 'Desired fan B duty (percent, 0-100); used when fan_linked is false'])]
+    private ?int $fanBPercent = null;
 
     #[ORM\Column(type: Types::INTEGER, nullable: true, options: ['comment' => 'Desired stepper travel (steps)'])]
     private ?int $motorSteps = null;
@@ -281,6 +295,42 @@ class Machine
     public function setFanPercent(?int $percent): static
     {
         $this->fanPercent = $percent;
+
+        return $this;
+    }
+
+    public function isFanLinked(): bool
+    {
+        return $this->fanLinked;
+    }
+
+    public function setFanLinked(bool $linked): static
+    {
+        $this->fanLinked = $linked;
+
+        return $this;
+    }
+
+    public function getFanAPercent(): ?int
+    {
+        return $this->fanAPercent;
+    }
+
+    public function setFanAPercent(?int $percent): static
+    {
+        $this->fanAPercent = $percent;
+
+        return $this;
+    }
+
+    public function getFanBPercent(): ?int
+    {
+        return $this->fanBPercent;
+    }
+
+    public function setFanBPercent(?int $percent): static
+    {
+        $this->fanBPercent = $percent;
 
         return $this;
     }

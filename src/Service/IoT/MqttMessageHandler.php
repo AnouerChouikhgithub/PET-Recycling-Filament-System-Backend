@@ -271,8 +271,13 @@ final class MqttMessageHandler
     {
         $commandId = $data['commandId'] ?? null;
         $accepted = $data['accepted'] ?? null;
+        $reason = $data['reason'] ?? null;
 
-        if (!is_string($commandId) || !Uuid::isValid($commandId) || !is_bool($accepted)) {
+        // `reason` is optional, but when present it must be the device's
+        // integer code: a string or float is a malformed ack, not a reason.
+        if (!is_string($commandId) || !Uuid::isValid($commandId) || !is_bool($accepted)
+            || (null !== $reason && !is_int($reason))
+        ) {
             $this->drop('Malformed command_ack dropped.', ['machine' => $identifier]);
 
             return;
@@ -297,7 +302,9 @@ final class MqttMessageHandler
             return;
         }
 
-        $audit->acknowledge($accepted ? 'accepted' : 'rejected');
+        // The reason code is stored with the terminal state, so a rejection
+        // keeps the device's own explanation (plain text: App\Service\IoT\AckReason).
+        $audit->acknowledge($accepted ? 'accepted' : 'rejected', $reason);
 
         // The stored lifecycle status follows the DEVICE's accepted ack, not
         // the instant the HTTP 202 was returned. Before this, a pause kept the
@@ -316,6 +323,7 @@ final class MqttMessageHandler
         $this->logger->info('Command acknowledgement recorded.', [
             'machine' => $identifier,
             'status' => $audit->getAckStatus(),
+            'reason' => $audit->getAckReason(),
         ]);
     }
 
