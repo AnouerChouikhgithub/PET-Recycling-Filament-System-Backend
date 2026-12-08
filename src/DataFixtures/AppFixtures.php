@@ -15,6 +15,7 @@ use App\Entity\SessionStatus;
 use App\Entity\User;
 use Doctrine\Bundle\FixturesBundle\Fixture;
 use Doctrine\Persistence\ObjectManager;
+use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
 
 /**
@@ -28,21 +29,55 @@ use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
  *   - the firmware has NO fan, NO diameter sensor (FUTURE), NO energy meter →
  *     those channels stay NULL. Clients render "not reported" for them.
  *
- * Load with:  php bin/console doctrine:fixtures:load
- * (never run against a production database)
+ * These are DEMO rows. They load only into a database whose name ends with
+ * `_demo` (db_3awedlou_demo). The real database db_3awedlou holds the machine's
+ * own telemetry, audit rows and logins: assertFixtureDatabase() refuses it.
+ *
+ * Create, migrate and fill the demo database:
+ *
+ *   docker exec 3awedlou-postgres psql -U postgres -c "CREATE DATABASE db_3awedlou_demo;"
+ *   # point DATABASE_URL at /db_3awedlou_demo (your local host and port), then:
+ *   php bin/console doctrine:migrations:migrate --no-interaction
+ *   php bin/console doctrine:fixtures:load --no-interaction
+ *
+ * DEV_FIXTURE_PASSWORD (from .env.local or the process environment) sets the
+ * password of the two demo accounts. It is never committed and has no default:
+ * an empty value aborts the load.
  */
 final class AppFixtures extends Fixture
 {
-    /** Documented dev password — ONLY valid on a local development database. */
-    public const DEV_PASSWORD = '3awedlou-dev';
-
     public function __construct(
         private readonly UserPasswordHasherInterface $passwordHasher,
+        #[Autowire('%env(default::DEV_FIXTURE_PASSWORD)%')]
+        private readonly ?string $fixturePassword = null,
     ) {
+    }
+
+    /**
+     * Demo fixtures may only write into a demo database. db_3awedlou holds real
+     * machine data and db_3awedlou_test is rebuilt by the test suite, so both are
+     * refused with a clear error instead of being wiped.
+     */
+    public static function assertFixtureDatabase(string $database): void
+    {
+        if (str_ends_with($database, '_demo')) {
+            return;
+        }
+
+        throw new \RuntimeException(sprintf(
+            'Refusing to load demo fixtures into database "%s". Fixtures only load into a database whose name ends with "_demo" (for example db_3awedlou_demo).',
+            $database,
+        ));
     }
 
     public function load(ObjectManager $manager): void
     {
+        self::assertFixtureDatabase($manager->getConnection()->getDatabase());
+
+        if ('' === trim((string) $this->fixturePassword)) {
+            throw new \RuntimeException('DEV_FIXTURE_PASSWORD is empty: set it in .env.local or the process environment before loading demo fixtures.');
+        }
+
         $now = new \DateTimeImmutable();
 
         // ---- users ---------------------------------------------------------
@@ -51,16 +86,16 @@ final class AppFixtures extends Fixture
 
         // ---- machines ------------------------------------------------------
         $machine1 = new Machine();
-        $machine1->setName('3awedlou Prototype 001')
-            ->setIdentifier('3awedlou-001')
+        $machine1->setName('Simulator 001 (demo)')
+            ->setIdentifier('sim-001')
             ->setStatus(MachineStatus::Extruding)
             ->setOwner($anouer)
             ->markAsSeen($now->modify('-2 minutes'));
         $manager->persist($machine1);
 
         $machine2 = new Machine();
-        $machine2->setName('Lab Unit 002')
-            ->setIdentifier('3awedlou-002')
+        $machine2->setName('Simulator 002 (demo)')
+            ->setIdentifier('sim-002')
             ->setStatus(MachineStatus::Idle)
             ->setOwner($anouer)
             ->markAsSeen($now->modify('-3 hours'));
@@ -69,8 +104,8 @@ final class AppFixtures extends Fixture
         // Sara's machine — ownership-isolation tests and demos rely on
         // Anouer NOT seeing this one.
         $machine3 = new Machine();
-        $machine3->setName('Sara Workshop Unit')
-            ->setIdentifier('3awedlou-003')
+        $machine3->setName('Simulator 003 (demo)')
+            ->setIdentifier('sim-003')
             ->setStatus(MachineStatus::Idle)
             ->setOwner($sara)
             ->markAsSeen($now->modify('-35 minutes'));
@@ -111,7 +146,7 @@ final class AppFixtures extends Fixture
         $user = new User();
         $user->setEmail($email)
             ->setName($name)
-            ->setPassword($this->passwordHasher->hashPassword($user, self::DEV_PASSWORD));
+            ->setPassword($this->passwordHasher->hashPassword($user, (string) $this->fixturePassword));
         $manager->persist($user);
 
         return $user;
