@@ -14,6 +14,7 @@ use App\Entity\RecyclingSession;
 use App\Entity\SessionStatus;
 use App\Entity\User;
 use Doctrine\Bundle\FixturesBundle\Fixture;
+use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ObjectManager;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
@@ -72,6 +73,14 @@ final class AppFixtures extends Fixture
 
     public function load(ObjectManager $manager): void
     {
+        /* FixtureInterface::load() takes the generic ObjectManager, which has
+         * no getConnection().  The logger below only runs through the ORM, so
+         * narrow the type instead of calling an undefined method and leaving
+         * PHPStan red. */
+        if (!$manager instanceof EntityManagerInterface) {
+            throw new \RuntimeException('AppFixtures needs the Doctrine ORM entity manager, not a plain ObjectManager.');
+        }
+
         self::assertFixtureDatabase($manager->getConnection()->getDatabase());
 
         if ('' === trim((string) $this->fixturePassword)) {

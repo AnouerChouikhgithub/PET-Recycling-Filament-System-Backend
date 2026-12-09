@@ -16,7 +16,10 @@ final class FixtureDatabaseGuardTest extends TestCase
     {
         AppFixtures::assertFixtureDatabase('db_3awedlou_demo');
 
-        self::assertTrue(true, 'no exception means the demo database is accepted');
+        /* The call above IS the assertion: it returns silently for a *_demo
+         * database.  `assertTrue(true, ...)` was always true and PHPStan
+         * rejected it; addToAssertionCount keeps the test out of "risky". */
+        $this->addToAssertionCount(1);
     }
 
     public function testRealDatabasesAreRefused(): void
