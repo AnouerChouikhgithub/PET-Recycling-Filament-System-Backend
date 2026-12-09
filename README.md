@@ -60,7 +60,7 @@ has never run live. `Future` = not implemented.
 
 | Tool | Version | Notes |
 |---|---|---|
-| PHP | **8.3+** | extensions: `pdo_pgsql`, `sodium`, `openssl`, `mbstring` |
+| PHP | **8.4+** | extensions: `pdo_pgsql`, `sodium`, `openssl`, `mbstring` (the locked `doctrine/collections` 3.1.1 requires `^8.4`) |
 | Composer | 2.10 | |
 | Symfony | **7.4 LTS** | pinned as `symfony/*: 7.4.*` |
 | PostgreSQL | **17** | any ≥ 14 works; tests use a separate `db_3awedlou_test` schema |
@@ -806,8 +806,9 @@ schema empty. That only holds while the bundle stays registered in
 `$_SERVER['APP_ENV']` there silently disables it for `bin/console --env=test`
 processes and lets the suite commit its rows.
 
-CI (`.github/workflows/ci.yml`) runs PHP 8.3 (the locked PHPUnit 12.5 requires
-`>=8.3`) against PostgreSQL 17: `composer validate`, `lint:container`,
+CI (`.github/workflows/ci.yml`) runs PHP 8.4 (the lock resolves
+`doctrine/collections` 3.1.1, which requires `^8.4`; PHP 8.3 left security
+support in December 2025) against PostgreSQL 17: `composer validate`, `lint:container`,
 `lint:yaml config`, PHPStan, a throwaway JWT pair, database create + migrate,
 then PHPUnit. No test needs a broker or the network.
 
