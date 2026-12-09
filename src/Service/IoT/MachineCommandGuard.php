@@ -9,6 +9,7 @@ use App\Entity\Machine;
 use App\Entity\MachineCommandType;
 use App\Entity\MachineStatus;
 use App\Service\Machine\MachineConnectivityService;
+use App\Service\Machine\MachineTargetLimits;
 
 /**
  * Validates that a command is safe to send to a machine BEFORE anything is
@@ -35,6 +36,12 @@ final class MachineCommandGuard
         private readonly float $motorMax = 100.0,
         /** Maximum fan setting, 0–100 scale (COMMAND_FAN_MAX). */
         private readonly float $fanMax = 100.0,
+        /**
+         * The configured target cap (MACHINE_TARGET_MAX_C, default 250 °C).
+         * The guard takes the lower of it and COMMAND_HEATER_MAX_C, so the two
+         * knobs can only tighten the firmware's 260 °C, never widen it.
+         */
+        private readonly ?MachineTargetLimits $targetLimits = null,
     ) {
     }
 
@@ -103,8 +110,10 @@ final class MachineCommandGuard
 
     private function assertInRange(MachineCommandType $type, float $value): void
     {
+        $targetMax = min($this->heaterMaxC, ($this->targetLimits ?? new MachineTargetLimits())->maxC());
+
         $range = match ($type) {
-            MachineCommandType::SetTargetTemperature => ['min' => 0.0, 'max' => $this->heaterMaxC, 'unit' => '°C'],
+            MachineCommandType::SetTargetTemperature => ['min' => 0.0, 'max' => $targetMax, 'unit' => '°C'],
             MachineCommandType::SetMotorSpeed => ['min' => 0.0, 'max' => $this->motorMax, 'unit' => '%'],
             MachineCommandType::SetFan,
             MachineCommandType::SetFanA,

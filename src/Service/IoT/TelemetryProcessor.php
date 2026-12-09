@@ -10,6 +10,7 @@ use App\Entity\MachineStatus;
 use App\Entity\MachineTelemetry;
 use App\Service\Agent\FaultCodeTable;
 use App\Service\Machine\MachineConnectivityService;
+use App\Service\Machine\MachineTargetReconciler;
 use Doctrine\ORM\EntityManagerInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
@@ -68,6 +69,7 @@ final class TelemetryProcessor
         private readonly EventDispatcherInterface $dispatcher,
         private readonly LoggerInterface $logger,
         private readonly MachineConnectivityService $connectivity,
+        private readonly MachineTargetReconciler $reconciler,
     ) {
     }
 
@@ -123,9 +125,19 @@ final class TelemetryProcessor
             }
         }
 
-        $this->em->wrapInTransaction(function () use ($machine, $telemetry, $reported, $markSeen): void {
+        $clearHeaterIntent = $this->shouldClearHeaterIntent($machine, $telemetry, $reported, $markSeen);
+
+        $this->em->wrapInTransaction(function () use ($machine, $telemetry, $reported, $markSeen, $clearHeaterIntent): void {
             $this->em->persist($telemetry);
             $this->em->flush();
+
+            if ($clearHeaterIntent && $machine->isHeaterEnabled()) {
+                // The machine says it is idle, faulted or fresh after a
+                // restart: keep the saved intent honest instead of claiming
+                // the heater is on when it is not.
+                $machine->setHeaterEnabled(false);
+                $this->em->flush();
+            }
 
             if ($markSeen) {
                 // Race-safe targeted UPDATE — shared with the MQTT consumer
@@ -141,6 +153,10 @@ final class TelemetryProcessor
             'machine' => $machine->getIdentifier(),
             'telemetryId' => $telemetry->getId()->toRfc4122(),
         ]);
+
+        if ($markSeen) {
+            $this->reconcileTarget($machine);
+        }
 
         return $telemetry;
     }
@@ -173,6 +189,50 @@ final class TelemetryProcessor
             'extra' => $t->getExtra(),
             'recordedAt' => $t->getRecordedAt()->format(\DateTimeInterface::ATOM),
         ];
+    }
+
+    /**
+     * A saved "heater on" is an intent, not a measurement: it must not survive
+     * a machine that reports it is idle, a latched fault, or a restart.
+     */
+    private function shouldClearHeaterIntent(
+        Machine $machine,
+        MachineTelemetry $telemetry,
+        ?MachineStatus $reported,
+        bool $markSeen,
+    ): bool {
+        if (!$markSeen) {
+            return false;
+        }
+
+        if (null !== $reported && \in_array($reported, [MachineStatus::Idle, MachineStatus::Error], true)) {
+            return true;
+        }
+
+        $faultCode = $telemetry->getFaultCode();
+        if (null !== $faultCode && 0 !== $faultCode) {
+            return true;
+        }
+
+        // A report after the offline window means the controller restarted or
+        // reconnected: a "heater on" saved before that is not trustworthy.
+        return $this->connectivity->isOffline($machine);
+    }
+
+    /**
+     * Repair a lost setpoint on an online, idle machine (never `start`).
+     * Ingest must never fail because a command could not be sent.
+     */
+    private function reconcileTarget(Machine $machine): void
+    {
+        try {
+            $this->reconciler->reconcile($machine);
+        } catch (\Throwable $exception) {
+            $this->logger->warning('Target reconciliation skipped.', [
+                'machine' => $machine->getIdentifier(),
+                'reason' => $exception->getMessage(),
+            ]);
+        }
     }
 
     /**

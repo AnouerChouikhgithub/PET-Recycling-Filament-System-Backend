@@ -90,6 +90,7 @@ final class MachineController
         $dashboard = $this->queryService->buildDashboard($machine);
 
         $view = $this->views->create($machine);
+        $view['heatingPhase'] = $this->views->heating($machine, $dashboard->latestTelemetry);
         $view['telemetry'] = null !== $dashboard->latestTelemetry
             ? $this->views->telemetry($dashboard->latestTelemetry)
             : null;

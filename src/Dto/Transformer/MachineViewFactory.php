@@ -8,6 +8,7 @@ use App\Entity\Machine;
 use App\Entity\MachineSession;
 use App\Entity\MachineTelemetry;
 use App\Service\Agent\FaultCodeTable;
+use App\Service\Machine\HeatingPhaseResolver;
 use App\Service\Machine\MachineConnectivityService;
 
 /**
@@ -21,6 +22,7 @@ final class MachineViewFactory
 {
     public function __construct(
         private readonly MachineConnectivityService $connectivity,
+        private readonly HeatingPhaseResolver $heatingPhase,
     ) {
     }
 
@@ -56,8 +58,20 @@ final class MachineViewFactory
         $view = $this->create($machine);
         $view['telemetry'] = null !== $latestTelemetry ? $this->telemetry($latestTelemetry) : null;
         $view['activeSessionId'] = $activeSession?->getId()->toRfc4122();
+        $view['heatingPhase'] = $this->heating($machine, $latestTelemetry);
 
         return $view;
+    }
+
+    /**
+     * Heating phase derived from telemetry (off / heating_up / holding /
+     * cooling / fault). Read-only: nothing is stored or driven from it.
+     *
+     * @return array{phase: string, temperatureC: float|null, targetTemperatureC: float|null, holdingSince: string|null}
+     */
+    public function heating(Machine $machine, ?MachineTelemetry $latestTelemetry): array
+    {
+        return $this->heatingPhase->resolve($machine, $latestTelemetry);
     }
 
     /**

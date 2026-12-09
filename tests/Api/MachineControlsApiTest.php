@@ -8,6 +8,7 @@ use App\Entity\Machine;
 use App\Entity\MachineCommandAudit;
 use App\Entity\MachineCommandType;
 use App\Entity\MachineStatus;
+use App\Entity\MachineTelemetry;
 use App\Entity\User;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
@@ -188,6 +189,97 @@ final class MachineControlsApiTest extends WebTestCase
         self::assertNull($data['applied']['fanBPercent']);
     }
 
+    public function testTheAcceptedTargetIsCappedAt250C(): void
+    {
+        $machine = $this->createOnlineMachine();
+
+        $this->client->request(
+            'PUT',
+            $this->controlsUrl($machine),
+            [],
+            [],
+            ['CONTENT_TYPE' => 'application/json'],
+            (string) json_encode(['targetTemperatureC' => 251]),
+        );
+
+        self::assertResponseStatusCodeSame(422, '251 C is above the accepted cap');
+        self::assertStringContainsString(
+            '250',
+            (string) $this->client->getResponse()->getContent(),
+            'the refusal names the accepted maximum',
+        );
+
+        $controls = $this->put($machine, ['targetTemperatureC' => 250]);
+        self::assertSame(250, $controls['targetTemperatureC'], '250 C is still accepted');
+    }
+
+    public function testHeaterOnNeedsFreshTelemetry(): void
+    {
+        $machine = $this->createOnlineMachine();
+        $machine->setTargetTemperatureC(200);
+        $this->em->flush();
+
+        // No reading at all: the saved target alone proves nothing.
+        $this->client->request('PUT', $this->controlsUrl($machine), [], [], ['CONTENT_TYPE' => 'application/json'], (string) json_encode(['heaterOn' => true]));
+        self::assertResponseStatusCodeSame(422, 'no telemetry means no start');
+        self::assertStringContainsString('telemetry', strtolower((string) $this->client->getResponse()->getContent()));
+
+        // A reading older than 10 s is stale.
+        $this->addTelemetry($machine, recordedAt: new \DateTimeImmutable('-30 seconds'));
+        $this->client->request('PUT', $this->controlsUrl($machine), [], [], ['CONTENT_TYPE' => 'application/json'], (string) json_encode(['heaterOn' => true]));
+        self::assertResponseStatusCodeSame(422, 'a stale reading means no start');
+        self::assertStringContainsString('older than 10 s', strtolower((string) $this->client->getResponse()->getContent()));
+
+        self::assertFalse($this->reload($machine)->isHeaterEnabled(), 'a refused start changes no intent');
+    }
+
+    public function testHeaterOnIsRefusedWhileAFaultIsLatched(): void
+    {
+        $machine = $this->createOnlineMachine();
+        $machine->setTargetTemperatureC(200);
+        $this->em->flush();
+
+        $this->addTelemetry($machine, faultCode: 4);
+
+        $this->client->request('PUT', $this->controlsUrl($machine), [], [], ['CONTENT_TYPE' => 'application/json'], (string) json_encode(['heaterOn' => true]));
+        self::assertResponseStatusCodeSame(422, 'a latched fault refuses the start');
+        self::assertStringContainsString('fault', strtolower((string) $this->client->getResponse()->getContent()));
+
+        self::assertFalse($this->reload($machine)->isHeaterEnabled());
+    }
+
+    public function testHeaterOnIsRefusedWhenTheMachineIsOffline(): void
+    {
+        $machine = $this->createOnlineMachine();
+        $machine->setTargetTemperatureC(200);
+        $machine->markAsSeen(new \DateTimeImmutable('-5 minutes'));
+        $this->em->flush();
+
+        // Fresh sample, but the machine itself has not been seen for 5 minutes.
+        $this->addTelemetry($machine);
+
+        $this->client->request('PUT', $this->controlsUrl($machine), [], [], ['CONTENT_TYPE' => 'application/json'], (string) json_encode(['heaterOn' => true]));
+        self::assertResponseStatusCodeSame(422, 'an offline machine refuses the start');
+        self::assertStringContainsString('offline', strtolower((string) $this->client->getResponse()->getContent()));
+    }
+
+    public function testHeaterOnStartsWithFreshTelemetryAndASavedTarget(): void
+    {
+        $machine = $this->createOnlineMachine();
+        $machine->setTargetTemperatureC(200);
+        $this->em->flush();
+
+        $this->addTelemetry($machine);
+
+        $controls = $this->put($machine, ['heaterOn' => true]);
+
+        self::assertTrue($controls['heaterOn']);
+        self::assertSame(
+            ['setTargetTemperature', 'start'],
+            array_column($controls['dispatch']['commands'], 'command'),
+        );
+    }
+
     // ---------------------------------------------------------------- helpers
 
     /**
@@ -250,6 +342,40 @@ final class MachineControlsApiTest extends WebTestCase
         $this->em->flush();
 
         return $machine;
+    }
+
+    private function controlsUrl(Machine $machine): string
+    {
+        return '/api/machines/'.$machine->getId()->toRfc4122().'/controls';
+    }
+
+    private function addTelemetry(
+        Machine $machine,
+        ?float $temperature = 21.0,
+        ?float $targetTemperature = 200.0,
+        ?bool $heaterState = false,
+        ?int $faultCode = null,
+        ?\DateTimeImmutable $recordedAt = null,
+    ): MachineTelemetry {
+        // A previous HTTP request may have cleared the entity manager: take
+        // the machine from the current one before adding a telemetry row.
+        $managed = $this->em->find(Machine::class, $machine->getId());
+        if ($managed instanceof Machine) {
+            $machine = $managed;
+        }
+
+        $telemetry = new MachineTelemetry();
+        $telemetry->setMachine($machine)
+            ->setTemperature($temperature)
+            ->setTargetTemperature($targetTemperature)
+            ->setHeaterState($heaterState)
+            ->setFaultCode($faultCode)
+            ->setRecordedAt($recordedAt ?? new \DateTimeImmutable());
+
+        $this->em->persist($telemetry);
+        $this->em->flush();
+
+        return $telemetry;
     }
 
     private function reload(Machine $machine): Machine

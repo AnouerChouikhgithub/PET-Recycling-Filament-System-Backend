@@ -52,6 +52,12 @@ parameters:
     app.command.motor_max: '%env(float:COMMAND_MOTOR_MAX)%'
     app.command.fan_max: '%env(float:COMMAND_FAN_MAX)%'
 
+    # Accepted heater target cap. Tightening only: MachineTargetLimits clamps
+    # it into the firmware's 20-260 °C, so a bad value can never widen what the
+    # machine allows. Default 250 °C keeps 5 °C under the firmware maximum.
+    app.machine.target_max_c_default: 250
+    app.machine.target_max_c: '%env(default:app.machine.target_max_c_default:int:MACHINE_TARGET_MAX_C)%'
+
     # MQTT non-secret defaults. .env.example documents every MQTT_* variable;
     # these parameters are the fallback used by %env(default:<param>:…)% so the
     # container still boots when .env/.env.local omits one, and so the "off"
@@ -96,6 +102,11 @@ services:
     App\Service\Machine\MachineConnectivityService:
         arguments:
             $offlineAfterMinutes: '%env(int:MACHINE_OFFLINE_AFTER_MINUTES)%'
+
+    App\Service\Machine\MachineTargetLimits:
+        # The same cap is used by the controls service and the command guard.
+        arguments:
+            $configuredMaxC: '%app.machine.target_max_c%'
 
     App\Security\MachineAccess:
         # The list/ownership enforcement point — injected into the query service.
