@@ -4,6 +4,9 @@ Shared backend for the **3awedlou** plastic-recycling machine ecosystem. It
 serves the React web app and the React Native / Expo mobile app — one API, one
 JWT scheme, one contract (this README is that contract).
 
+Repository map and the honest state of every part:
+[https://github.com/AnouerChouikhgithub/pet-recycling-filament-system/blob/main/docs/PROJECT-OVERVIEW.md](https://github.com/AnouerChouikhgithub/pet-recycling-filament-system/blob/main/docs/PROJECT-OVERVIEW.md).
+
 ```text
              ┌─────────────────┐
              │ React Web App   │
@@ -47,6 +50,9 @@ has never run live. `Future` = not implemented.
 | Device-originated events | Prepared | Validated + logged, no side effects |
 | Health endpoint | Implemented | `tests/Api/HealthApiTest.php`, `HealthControllerTest.php` — public, DB-liveness only, no host/schema/driver detail |
 | Production packaging (image, compose, Caddy, TLS broker) | Prepared | `Dockerfile`, `compose.prod.yaml`, `deploy/` — **never built or started**; see Deployment |
+| Per-fan controls (`setFanA`/`setFanB`, `fanLinked`, applied A/B, acks) | Implemented | `tests/IoT/ControlsV2Test.php`, `FanTelemetryTest.php`, `TelemetryFanChannelsTest.php`; migrations `Version20261208120000`/`150000`/`160000` applied to `db_3awedlou` on 2026-12-08 |
+| Demo fixtures cannot touch the real database | Implemented | `tests/Console/FixtureCommandGuardTest.php` (aborts before the purge) and `tests/DataFixtures/FixtureDatabaseGuardTest.php`; loading refuses any database whose name does not end with `_demo` |
+| `db_3awedlou` holds no demo rows | Done 2026-12-08 | 11 fixture rows removed in one transaction (4 sessions, 4 recycling, 3 batches); telemetry 16 817, audit 95 and 4 users untouched; dump `db_3awedlou-20261208.sql` in the owner's archive |
 | Realtime push transport | Future | `RealtimeBroadcaster` logs only; clients poll honestly every 10 s |
 | ESP32 firmware, TLS broker, deployment | Future | Not in this repository |
 
@@ -88,7 +94,7 @@ Start PostgreSQL and apply migrations:
 ```bash
 docker compose up -d                        # postgres:17 on 127.0.0.1:5432
 composer db:setup                           # create + migrate dev AND test databases
-php bin/console doctrine:fixtures:load      # optional dev fixtures, wipes the DB
+php bin/console doctrine:fixtures:load      # demo data, db_3awedlou_demo only (see below)
 ```
 
 **If 5432 is already taken** (another project's database on this machine), a
@@ -120,12 +126,28 @@ PostgreSQL container. `bash bin/dev-check` / `.\bin\dev-check.ps1` prints the
 database the app actually resolves, warns about multiple postgres containers and
 exits non-zero on pending migrations, mapping drift or missing JWT keys.
 
-### Dev fixtures
+### Demo fixtures live in their own database
 
-`php bin/console doctrine:fixtures:load` loads 2 users, 2 machines, telemetry
-samples, sessions, filament batches and recycling records. Local-only accounts:
-`anouer@3awedlou.app` and `sara@3awedlou.app`, password `3awedlou-dev`
-(`AppFixtures::DEV_PASSWORD`). Never load fixtures in production.
+Demo rows load into `db_3awedlou_demo` only. `db_3awedlou` holds the real
+machine's telemetry, command audit and logins, so `AppFixtures::assertFixtureDatabase()`
+refuses it with a clear error; `db_3awedlou_test` is refused too, because the
+test suite rebuilds it.
+
+```bash
+docker exec 3awedlou-postgres psql -U postgres -c "CREATE DATABASE db_3awedlou_demo;"
+# point DATABASE_URL at /db_3awedlou_demo (your local host and port), then:
+php bin/console doctrine:migrations:migrate --no-interaction
+DEV_FIXTURE_PASSWORD='<choose one>' php bin/console doctrine:fixtures:load --no-interaction
+```
+
+The load creates 2 accounts, 3 simulator machines (`sim-001` to `sim-003`),
+telemetry samples, sessions, filament batches and recycling records. The account
+password comes from `DEV_FIXTURE_PASSWORD` (process environment or `.env.local`,
+never committed). An empty value aborts the load, so no password lives in this
+repository.
+
+Point `DATABASE_URL` at `db_3awedlou_demo` only while you want demo data. The
+real database needs no fixtures at all.
 
 ## Environment variables
 
