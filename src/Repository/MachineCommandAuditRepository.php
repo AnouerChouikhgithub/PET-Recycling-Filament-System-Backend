@@ -6,6 +6,7 @@ namespace App\Repository;
 
 use App\Entity\Machine;
 use App\Entity\MachineCommandAudit;
+use App\Entity\MachineCommandType;
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
 use Doctrine\Persistence\ManagerRegistry;
 
@@ -41,5 +42,26 @@ final class MachineCommandAuditRepository extends ServiceEntityRepository
             ->getResult();
 
         return $rows;
+    }
+
+    /**
+     * Newest audit row of one command type for one machine.
+     *
+     * Used as the rate-limit clock for automatic setpoint reconciliation: the
+     * last attempt is persisted, so "at most once per 5 minutes" survives
+     * restarts and is shared by every process.
+     */
+    public function findLatestForMachineAndType(Machine $machine, MachineCommandType $type): ?MachineCommandAudit
+    {
+        return $this->createQueryBuilder('a')
+            ->andWhere('a.machine = :machine')
+            ->andWhere('a.command = :command')
+            ->setParameter('machine', $machine)
+            ->setParameter('command', $type)
+            ->orderBy('a.createdAt', 'DESC')
+            ->addOrderBy('a.id', 'DESC')
+            ->setMaxResults(1)
+            ->getQuery()
+            ->getOneOrNullResult();
     }
 }

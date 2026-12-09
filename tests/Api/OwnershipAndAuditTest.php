@@ -154,10 +154,11 @@ final class OwnershipAndAuditTest extends WebTestCase
         self::assertCount(0, $rows, 'rejected commands must leave no audit row');
     }
 
-    public function testHeaterCeilingDefaultsTo260C(): void
+    public function testHeaterCeilingIsCappedAt250C(): void
     {
-        // The firmware PET PID target is 245 °C; the backend guard cap must
-        // default to 260 °C (see COMMAND_HEATER_MAX_C in .env.example).
+        // The firmware PET PID target is 245 °C. The accepted cap is
+        // MACHINE_TARGET_MAX_C (default 250 °C), which can only tighten the
+        // firmware's 20-260 °C.
         $owner = $this->createUser('heat-'.$this->suffix, 'heat-pass-123', false);
         $machine = $this->createMachine('Heater Unit', 'heat-'.substr($this->suffix, 0, 9), $owner['user']);
         $machine->setStatus(MachineStatus::Extruding)->markAsSeen();
@@ -166,9 +167,9 @@ final class OwnershipAndAuditTest extends WebTestCase
         $this->login((string) $owner['email'], (string) $owner['password']);
         $url = '/api/machines/'.$machine->getId()->toRfc4122().'/commands';
 
-        // 261 °C is above the configured default cap of 260 → refused.
-        $this->client->request('POST', $url, [], [], ['CONTENT_TYPE' => 'application/json'], (string) json_encode(['command' => 'setTargetTemperature', 'value' => 261]));
-        self::assertResponseStatusCodeSame(422, 'heater cap default must be 260 C');
+        // 251 °C is above the accepted cap of 250 → refused.
+        $this->client->request('POST', $url, [], [], ['CONTENT_TYPE' => 'application/json'], (string) json_encode(['command' => 'setTargetTemperature', 'value' => 251]));
+        self::assertResponseStatusCodeSame(422, 'the accepted target cap is 250 C');
 
         // 245 °C — the firmware target — must be accepted.
         $this->client->request('POST', $url, [], [], ['CONTENT_TYPE' => 'application/json'], (string) json_encode(['command' => 'setTargetTemperature', 'value' => 245]));

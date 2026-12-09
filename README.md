@@ -268,7 +268,7 @@ guard → audit → MQTT pipeline. **Apply sends the value only:**
 | `motorSpeed` | `setMotorSpeed` only — a speed never resumes a paused session |
 | `fanLinked: true` | one `setFan <percent>` |
 | `fanLinked: false` | `setFanA <percent>` and `setFanB <percent>` |
-| `heaterOn: true` | `setTargetTemperature` + `start`; **422** with a plain sentence when no target has been saved (there is no silent 245 °C default) |
+| `heaterOn: true` | `setTargetTemperature` + `start`; **422** with a plain sentence unless a target is saved, the machine is online, its telemetry is under 10 s old and no fault is latched (there is no silent 245 °C default) |
 | `heaterOn: false` | `stop` (heating and motor off) |
 | `motorOn: false` | `pause` |
 | `motorOn: true` | `setMotorSpeed` first, then `resume` when the machine is paused |
@@ -281,6 +281,15 @@ type, with `reason`/`reasonText`). A plan that maps to nothing answers 200 with
 `dispatch.state = unchanged` **and an explicit sentence** — never a silent
 success. Saving while the machine is offline stores the intent and publishes
 nothing (`dispatch.state = offline`).
+
+Two automatic safety rules keep the saved state honest:
+
+- When the machine is online and idle, its telemetry is under 10 s old and the
+  reported target differs from the saved one by 1 °C or more, the backend
+  re-sends `setTargetTemperature` **only** (never `start`), at most once per 5
+  minutes. The attempt is a normal audit row.
+- The saved `heaterOn` intent is cleared when the machine reports `idle`, a
+  fault code, or a report after the offline window (a restart or a reconnect).
 | POST | `/api/machines/{id}/commands` | JWT | **owner only** (admins may read, not command) | — |
 | POST | `/api/agent/chat` | JWT | **owner only** | 20 / 5 min per user + daily token cap |
 | DELETE | `/api/agent/conversations/{id}` | JWT | **owner only** | — |
@@ -306,6 +315,12 @@ is older than `MACHINE_OFFLINE_AFTER_MINUTES` (default `1` = 60 s; the
 bench publishes telemetry every 2 s). Devices report only the first five
 values; the API returns the effective status in `status` and the raw value in
 `reportedStatus`.
+
+`GET /api/machines/{id}` and `/dashboard` also expose `heatingPhase`:
+`{phase, temperatureC, targetTemperatureC, holdingSince}`. `phase` is one of
+`off`, `heating_up`, `holding`, `cooling`, `fault`, computed from telemetry
+only: `holding` means every reading in the last 30 s is within 2 °C of the
+target. It is derived on read — never stored, never used to drive the machine.
 
 Telemetry sample (all channels nullable; any subset is valid):
 
@@ -398,7 +413,8 @@ or not idle, so the applied duty can differ from the commanded one —
 `fanSpeed`/`fanSpeedA`/`fanSpeedB` in telemetry are the applied values, and
 `fanPercent`/`fanAPercent`/`fanBPercent` in `/controls` are what the operator
 commanded. The UI must label them that way and must never claim the stepper or
-a fan is connected. `setTargetTemperature` is 20-260 C.
+a fan is connected. `setTargetTemperature` is 20-250 C: the accepted cap is `MACHINE_TARGET_MAX_C`
+(default `250`), and the setting can only tighten the firmware's 20-260 C.
 
 Guard: offline machines accept nothing; `start` only from idle/error; `resume`
 only from paused; `pause`/`stop` only while running; numeric values within

@@ -35,9 +35,15 @@ use Doctrine\ORM\EntityManagerInterface;
  */
 final class MachineControlService
 {
-    /** Firmware TARGET_MIN_C / TARGET_MAX_C (mega-controller/config.h). */
-    public const TARGET_MIN_C = 20;
-    public const TARGET_MAX_C = 260;
+    /**
+     * Firmware wide limits (mega-controller/config.h). The ACCEPTED cap is
+     * lower and comes from MachineTargetLimits (MACHINE_TARGET_MAX_C, 250 °C).
+     */
+    public const TARGET_MIN_C = MachineTargetLimits::FIRMWARE_TARGET_MIN_C;
+    public const TARGET_MAX_C = MachineTargetLimits::FIRMWARE_TARGET_MAX_C;
+
+    /** A reading older than this is not proof of the machine's current state. */
+    public const TELEMETRY_FRESH_SECONDS = 10;
 
     /** Fan duty is the same 0–100 % scale the firmware uses for setFan. */
     public const FAN_MIN_PERCENT = 0;
@@ -78,6 +84,8 @@ final class MachineControlService
         private readonly MachineControlDispatcher $dispatcher,
         private readonly MachineTelemetryRepository $telemetry,
         private readonly MachineCommandAuditRepository $audits,
+        private readonly MachineConnectivityService $connectivity,
+        private readonly MachineTargetLimits $targetLimits,
     ) {
     }
 
@@ -189,6 +197,8 @@ final class MachineControlService
                     'heaterOn' => ['Save and apply a target temperature first: the heater will not start without a setpoint.'],
                 ]);
             }
+
+            $this->assertHeaterCanStart($machine);
         }
         $motorSpeed = \array_key_exists('motorSpeed', $payload)
             ? $this->parseInteger('motorSpeed', $payload['motorSpeed'], self::MOTOR_SPEED_MIN_PERCENT, self::MOTOR_SPEED_MAX_PERCENT, '%')
@@ -307,14 +317,80 @@ final class MachineControlService
         return $acks;
     }
 
-    /** @param mixed $value raw JSON value */
+    /**
+     * A saved target that no client may exceed. The range is checked against
+     * the CONFIGURED cap (MachineTargetLimits), so a 251 °C request gets one
+     * plain sentence instead of a silently clamped or stored value.
+     *
+     * @param mixed $value raw JSON value
+     */
     private function parseTarget(mixed $value): ?int
     {
         if (null === $value) {
             return null;
         }
 
-        return $this->parseNumber('targetTemperatureC', $value, self::TARGET_MIN_C, self::TARGET_MAX_C, '°C');
+        if (!\is_int($value) && !\is_float($value)) {
+            throw new ValidationException('The target temperature is not accepted.', [
+                'targetTemperatureC' => ['The target temperature must be a number of °C, or null.'],
+            ]);
+        }
+
+        if (\is_float($value) && floor($value) !== $value) {
+            throw new ValidationException('The target temperature is not accepted.', [
+                'targetTemperatureC' => ['The target temperature must be a whole number of °C.'],
+            ]);
+        }
+
+        $targetC = (int) $value;
+        $this->targetLimits->assertAccepts($targetC);
+
+        return $targetC;
+    }
+
+    /**
+     * `heaterOn: true` is the only request that STARTS heating, so it is the
+     * only one that needs proof the machine can be heated safely right now:
+     *
+     *   - online (liveness is derived from lastSeenAt, not the stored status);
+     *   - a telemetry sample younger than TELEMETRY_FRESH_SECONDS;
+     *   - no latched fault and no reported error state.
+     *
+     * A saved setpoint alone is never enough to start. Every refusal is a 422
+     * with one plain sentence and changes nothing.
+     */
+    private function assertHeaterCanStart(Machine $machine): void
+    {
+        if ($this->connectivity->isOffline($machine)) {
+            throw new ValidationException('Heater not started.', [
+                'heaterOn' => ['The machine is offline. Wait until it reports again before you start the heater.'],
+            ]);
+        }
+
+        $latest = $this->telemetry->findLatest($machine);
+        if (null === $latest) {
+            throw new ValidationException('Heater not started.', [
+                'heaterOn' => ['The machine has not reported any telemetry yet. Wait for a fresh reading before you start the heater.'],
+            ]);
+        }
+
+        $age = (new \DateTimeImmutable())->getTimestamp() - $latest->getRecordedAt()->getTimestamp();
+        if ($age < 0 || $age > self::TELEMETRY_FRESH_SECONDS) {
+            throw new ValidationException('Heater not started.', [
+                'heaterOn' => [sprintf(
+                    'The last telemetry is %d s old. The heater will not start on a reading older than %d s.',
+                    max(0, $age),
+                    self::TELEMETRY_FRESH_SECONDS,
+                )],
+            ]);
+        }
+
+        $faultCode = $latest->getFaultCode();
+        if (MachineStatus::Error === $machine->getStatus() || (null !== $faultCode && 0 !== $faultCode)) {
+            throw new ValidationException('Heater not started.', [
+                'heaterOn' => ['A fault is latched on the machine. Clear the fault before you start the heater.'],
+            ]);
+        }
     }
 
     /** @param mixed $value raw JSON value */

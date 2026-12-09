@@ -78,6 +78,8 @@ final class MachineApiTest extends WebTestCase
         self::assertSame('Detailed Unit', $data['name']);
         self::assertSame(192.5, $data['telemetry']['temperature']);
         self::assertSame($session->getId()->toRfc4122(), $data['activeSessionId']);
+        self::assertArrayHasKey('heatingPhase', $data, 'the heating phase is derived from telemetry');
+        self::assertSame('heating_up', $data['heatingPhase']['phase'], '192.5 C is 2.5 C below the reported target of 195 C');
     }
 
     public function testUnknownMachineReturnsMachineNotFoundError(): void
