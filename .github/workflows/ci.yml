@@ -30,7 +30,10 @@ jobs:
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:
-          php-version: '8.3'
+          # 8.4, not 8.3: the lock file resolves doctrine/collections 3.1.1,
+          # which requires php ^8.4.  PHP 8.3 left security support in
+          # December 2025.  Keep this in step with composer.json "require.php".
+          php-version: '8.4'
           extensions: mbstring, xml, pdo_pgsql, pgsql, intl, opcache
           coverage: none
 
